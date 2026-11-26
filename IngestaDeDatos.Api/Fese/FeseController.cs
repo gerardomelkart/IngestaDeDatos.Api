@@ -94,7 +94,8 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         var entidadNombre = (await repo.Entidades()).SingleOrDefault(e => e.IdEntidad == entidad)?.Nombre
             ?? throw new ArgumentException("La entidad está deshabilitada.");
         LecturaFese lectura;
-        try { lectura = lector.Leer(bytes, catalogo, entidadNombre, periodo); }
+        try { lectura = lector.Leer(bytes, catalogo, entidadNombre, periodo,
+            permitirAnioDistinto: !actualizacion && usuario.EsNacional && usuario.PuedeAdministrarUsuarios); }
         catch (Exception ex) when (ex is not SqlException)
         {
             throw new ArgumentException("No fue posible leer el libro de Excel. Revise que sea válido y no esté protegido.");

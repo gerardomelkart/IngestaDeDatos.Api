@@ -42,6 +42,10 @@ hoja.Row(6).Clear();
 hoja.Cell(1, 1).Value = "Año:";
 hoja.Cell(1, 2).Value = 2025;
 Assert(lector.Leer(Guardar(libro), catalogo, "Chiapas", new DateTime(2026, 9, 1)).Errores.Count > 0, "Rechaza periodo declarado distinto");
+var superusuarioAnioDistinto = lector.Leer(Guardar(libro), catalogo, "Chiapas", new DateTime(2026, 9, 1), permitirAnioDistinto: true);
+Assert(superusuarioAnioDistinto.Errores.Count == 0 && superusuarioAnioDistinto.Filas.Single().Total == 12 &&
+    superusuarioAnioDistinto.Advertencias.Any(a => a.Contains("2026-09") && a.Contains("superusuario")),
+    "El superusuario puede usar el corte actual con año declarado distinto");
 hoja.Cell(1, 2).Value = 2026;
 hoja.Cell(2, 1).Value = "Mes:";
 hoja.Cell(2, 2).Value = "Agosto";

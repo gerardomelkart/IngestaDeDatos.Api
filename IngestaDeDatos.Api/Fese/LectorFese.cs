@@ -24,7 +24,7 @@ public sealed class LectorFese
         var clave => clave
     };
 
-    public LecturaFese Leer(byte[] archivo, IReadOnlyCollection<IncidenteFese> catalogo, string? entidadEsperada = null, DateTime? periodo = null)
+    public LecturaFese Leer(byte[] archivo, IReadOnlyCollection<IncidenteFese> catalogo, string? entidadEsperada = null, DateTime? periodo = null, bool permitirAnioDistinto = false)
     {
         var filas = new List<FilaFese>();
         var errores = new List<string>();
@@ -72,7 +72,12 @@ public sealed class LectorFese
                 var valor = Enumerable.Range(1, 3).Select(i => hoja.Cell(celda.Address.RowNumber, celda.Address.ColumnNumber + i).GetString().Trim()).FirstOrDefault(x => x.Length > 0);
                 if (string.IsNullOrEmpty(valor)) continue;
                 if (periodo.HasValue && etiqueta == "ANO" && int.TryParse(valor, out var anio) && anio != periodo.Value.Year)
-                    errores.Add($"{hoja.Name}: el año declarado no coincide con el seleccionado.");
+                {
+                    if (permitirAnioDistinto)
+                        avisos.Add($"{hoja.Name}: el año declarado ({anio}) no coincide. Se usará el corte {periodo.Value:yyyy-MM} autorizado por el superusuario.");
+                    else
+                        errores.Add($"{hoja.Name}: el año declarado no coincide con el seleccionado.");
+                }
                 if (periodo.HasValue && etiqueta == "MES")
                 {
                     var mesDeclarado = int.TryParse(valor, out var numeroMes) ? numeroMes : Enumerable.Range(1, 12).FirstOrDefault(i => Normalizar(ExportacionesFese.Mes(i)) == Normalizar(valor));
