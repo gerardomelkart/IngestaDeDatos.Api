@@ -366,13 +366,22 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         using var entrada = new MemoryStream();
         await plantilla.CopyToAsync(entrada, HttpContext.RequestAborted);
         entrada.Position = 0;
-        var anio = PlantillaCniedtFese.LeerAnio(entrada);
-        Anio(anio);
-        var periodo = new DateTime(anio, mes, 1);
-        var nacional = await repo.Nacional(anio);
-        entrada.Position = 0;
-        return File(PlantillaCniedtFese.Llenar(entrada, nacional.Datos, nacional.Cargas, nacional.Entidades, periodo),
-            MimeExcel, $"Formato CNIEDT {periodo:yyyy-MM}.xlsx");
+        int anio;
+        try
+        {
+            using var documento = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(entrada, true);
+            anio = PlantillaCniedtFese.LeerAnio(documento);
+            Anio(anio);
+            var periodo = new DateTime(anio, mes, 1);
+            var nacional = await repo.Nacional(anio);
+            PlantillaCniedtFese.Llenar(documento, nacional.Datos, nacional.Cargas, nacional.Entidades, periodo);
+        }
+        catch (Exception ex) when (ex is DocumentFormat.OpenXml.Packaging.OpenXmlPackageException
+            or IOException or System.Xml.XmlException)
+        {
+            throw new ArgumentException("No se pudo abrir la plantilla CNIEDT.", ex);
+        }
+        return File(entrada.ToArray(), MimeExcel, $"Formato CNIEDT {anio}-{mes:00}.xlsx");
     }
 
     [HttpGet("usuarios")]

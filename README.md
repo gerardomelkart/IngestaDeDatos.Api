@@ -114,3 +114,7 @@ dotnet run --project .\tests\Fese.Tests\Fese.Tests.csproj
 Pruebas SQL y de concurrencia operativa: ejecutar las verificaciones de FESE.BD en FESE_DEV y después probar desde el navegador. No se certifica integración con un servidor SQL hasta realizar ese paso. No se modificaron bases ni servicios en la preparación del paquete.
 
 Se fijó `System.Security.Cryptography.Pkcs` en 9.0.21 para resolver los avisos NuGet detectados al compilar, conservando la línea mayor de la dependencia transitiva.
+
+## Continuidad
+
+Consultar [CONTEXTO_FESE.md](CONTEXTO_FESE.md) para ambientes, publicación y decisiones de mantenimiento.
