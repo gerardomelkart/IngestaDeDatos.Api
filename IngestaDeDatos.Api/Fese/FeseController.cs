@@ -128,12 +128,13 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         return Ok(new { idCarga = id.Value, advertencias = lectura.Advertencias, filas = lectura.Filas.Count, total = lectura.Filas.Sum(x => x.Total) });
     }
     [HttpGet("cargas")]
-    public async Task<IActionResult> Cargas(int anio, int? idEntidad)
+    public async Task<IActionResult> Cargas(int anio, int? idEntidad, int? mes = null)
     {
         Anio(anio);
+        if (mes is < 1 or > 12) throw new ArgumentException("El mes debe estar entre 1 y 12.");
         var u = await acceso.Actual(User);
         var entidad = u.EsNacional && idEntidad is null ? (int?)null : AccesoFese.Entidad(u, idEntidad);
-        return Ok(await repo.Cargas(anio, entidad));
+        return Ok(await repo.Cargas(anio, entidad, mes));
     }
     [HttpGet("cargas/{id:guid}")]
     public async Task<IActionResult> Detalle(Guid id)

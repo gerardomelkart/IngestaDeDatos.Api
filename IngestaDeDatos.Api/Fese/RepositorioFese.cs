@@ -34,10 +34,12 @@ public sealed class RepositorioFese(DbFactory factory)
         return await db.QuerySingleOrDefaultAsync<CargaFese>($"SELECT {ColumnasCarga} {DesdeCarga} WHERE c.ID_CARGA = @id", new { id })
             ?? throw new ArgumentException("Carga inexistente.");
     }
-    public async Task<List<CargaFese>> Cargas(int anio, int? entidad)
+    public async Task<List<CargaFese>> Cargas(int anio, int? entidad, int? mes = null)
     {
+        var desde = new DateTime(anio, mes ?? 1, 1);
+        var hasta = mes.HasValue ? desde.AddMonths(1) : desde.AddYears(1);
         await using var db = factory.Modulo("FESE");
-        return (await db.QueryAsync<CargaFese>($"SELECT {ColumnasCarga} {DesdeCarga} WHERE c.PERIODO >= @desde AND c.PERIODO < @hasta AND (@entidad IS NULL OR c.ID_ENTIDAD = @entidad) ORDER BY c.PERIODO DESC, e.NOMBRE, c.FECHA_CREACION DESC", new { desde = new DateTime(anio, 1, 1), hasta = new DateTime(anio + 1, 1, 1), entidad })).ToList();
+        return (await db.QueryAsync<CargaFese>($"SELECT {ColumnasCarga} {DesdeCarga} WHERE c.PERIODO >= @desde AND c.PERIODO < @hasta AND (@entidad IS NULL OR c.ID_ENTIDAD = @entidad) ORDER BY c.PERIODO DESC, e.NOMBRE, c.FECHA_CREACION DESC", new { desde, hasta, entidad })).ToList();
     }
     public async Task<List<DatoFese>> Datos(int anio, int? entidad, int? mes = null)
     {
