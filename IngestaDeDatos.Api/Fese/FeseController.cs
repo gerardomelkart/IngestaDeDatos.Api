@@ -148,7 +148,7 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
             nuevos.GetValueOrDefault(k)?.Centro ?? antiguos[k].Centro, k.Codigo,
             antiguos.TryGetValue(k, out var a) ? a.Total : null,
             nuevos.TryGetValue(k, out var n) ? n.Total : null)).Where(x => x.Anterior != x.Nuevo).ToList();
-        return Ok(new { carga = c, advertencias = JsonSerializer.Deserialize<List<string>>(c.Advertencias), total = filas.Sum(x => x.Total), centros = filas.Select(x => x.Centro).Distinct().Count(), diferencias });
+        return Ok(new { carga = c, advertencias = await repo.Advertencias(id), total = filas.Sum(x => x.Total), centros = filas.Select(x => x.Centro).Distinct().Count(), diferencias });
     }
     [HttpGet("cargas/{id:guid}/diferencias")]
     public async Task<IActionResult> Diferencias(Guid id)
@@ -169,9 +169,7 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
             throw new ArgumentException("La carga fue cancelada.");
         if (filas.Count == 0)
             throw new ArgumentException("No hay datos conservados para generar este acuse.");
-        List<DatoFese> comparativo = string.IsNullOrWhiteSpace(c.ComparativoJson)
-            ? []
-            : JsonSerializer.Deserialize<List<DatoFese>>(c.ComparativoJson) ?? [];
+        var comparativo = await repo.Comparativo(id);
         if (comparativo.Count == 0)
         {
             var anterior = c.Periodo.AddMonths(-1);
@@ -208,7 +206,37 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
     public async Task<IActionResult> Original(Guid id)
     {
         var c = await Autorizada(id);
-        return File(await repo.Archivo(id), "application/octet-stream", c.NombreArchivo);
+        var filas = await repo.Filas(c);
+        var catalogo = await repo.Catalogo();
+        if (filas.Count == 0 && c.Estado == "CANCELADA")
+        {
+            var archivo = await repo.ArchivoCanceladoLegado(id);
+            var recuperada = lector.Leer(archivo, catalogo, c.Entidad, c.Periodo, permitirAnioDistinto: c.Tipo == "INICIAL");
+            if (recuperada.Errores.Count > 0 || recuperada.Filas.Count == 0)
+                throw new ArgumentException("No fue posible recuperar las filas de la carga cancelada.");
+            await repo.RecuperarCancelada(id, recuperada.Filas);
+            filas = recuperada.Filas;
+        }
+        if (filas.Count == 0) throw new ArgumentException("No hay filas conservadas para generar el Excel.");
+
+        var incidentes = catalogo.ToDictionary(i => i.Codigo);
+        var datos = filas.OrderBy(f => f.Centro).ThenBy(f => f.Codigo).Select(f =>
+        {
+            var incidente = incidentes.GetValueOrDefault(f.Codigo);
+            return new DatoFese
+            {
+                IdEntidad = c.IdEntidad,
+                Entidad = c.Entidad,
+                Periodo = c.Periodo,
+                Centro = f.Centro,
+                Codigo = f.Codigo,
+                Incidente = incidente?.Nombre ?? "",
+                Categoria = incidente?.Categoria ?? "",
+                Procedente = incidente?.Procedente ?? false,
+                Total = f.Total
+            };
+        });
+        return File(ExportacionesFese.Excel(datos, anual: false), MimeExcel, Path.ChangeExtension(c.NombreArchivo, ".xlsx"));
     }
     [HttpGet("exportar")]
     public async Task<IActionResult> Exportar(int anio, int? idEntidad, int? mes, string? categoria, int? codigo, bool anual = false)

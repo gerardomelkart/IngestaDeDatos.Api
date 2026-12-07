@@ -3,14 +3,13 @@ using IngestaDeDatos.Api.Data;
 using System.Data;
 using System.Data.Common;
 using System.Security.Cryptography;
-using System.Text.Json;
 using Microsoft.Data.SqlClient;
 
 namespace IngestaDeDatos.Api.Fese;
 
 public sealed class RepositorioFese(DbFactory factory)
 {
-    private const string ColumnasCarga = "c.ID_CARGA IdCarga, c.ID_ENTIDAD IdEntidad, e.NOMBRE Entidad, c.PERIODO Periodo, c.ID_USUARIO IdUsuario, c.USUARIO Usuario, c.ESTADO Estado, c.TIPO Tipo, c.ID_CARGA_BASE IdCargaBase, c.NOMBRE_ARCHIVO NombreArchivo, c.FECHA_CREACION FechaCreacion, c.FECHA_ACEPTACION FechaAceptacion, c.ADVERTENCIAS Advertencias, c.COMPARATIVO_JSON ComparativoJson";
+    private const string ColumnasCarga = "c.ID_CARGA IdCarga, c.ID_ENTIDAD IdEntidad, e.NOMBRE Entidad, c.PERIODO Periodo, c.ID_USUARIO IdUsuario, c.USUARIO Usuario, c.ESTADO Estado, c.TIPO Tipo, c.ID_CARGA_BASE IdCargaBase, c.NOMBRE_ARCHIVO NombreArchivo, c.FECHA_CREACION FechaCreacion, c.FECHA_ACEPTACION FechaAceptacion";
     private const string DesdeCarga = "FROM dbo.FESE_CARGA c JOIN dbo.FESE_ENTIDAD e ON e.ID_ENTIDAD = c.ID_ENTIDAD";
     public static DateTimeOffset Ahora() => TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTimeOffset.UtcNow, "America/Mexico_City");
 
@@ -93,6 +92,7 @@ public sealed class RepositorioFese(DbFactory factory)
         var sql = estado switch
         {
             "PENDIENTE" => "SELECT CENTRO Centro, CODIGO Codigo, TOTAL Total FROM dbo.FESE_TEMPORAL WHERE ID_CARGA = @id",
+            "CANCELADA" => "SELECT CENTRO Centro, CODIGO Codigo, TOTAL Total FROM dbo.FESE_CARGA_CANCELADA_DATO WHERE ID_CARGA = @id",
             "ACEPTADA" => "SELECT CENTRO Centro, CODIGO Codigo, TOTAL Total FROM dbo.FESE_DATO WHERE ID_CARGA = @id",
             _ => "SELECT CENTRO Centro, CODIGO Codigo, TOTAL Total FROM dbo.FESE_HISTORICO WHERE ID_CARGA = @id"
         };
@@ -129,15 +129,29 @@ public sealed class RepositorioFese(DbFactory factory)
                     lectura.Advertencias.Add($"{categoria}: variación de {variacion:0.00}% respecto del mes anterior. Revise el comparativo del acuse.");
             }
         }
-        var comparativoJson = JsonSerializer.Serialize(comparativo);
         var id = Guid.NewGuid();
         var fecha = Ahora();
         await db.ExecuteAsync("""
             INSERT dbo.FESE_CARGA(ID_CARGA, ID_ENTIDAD, PERIODO, ID_USUARIO, USUARIO, TIPO, ESTADO,
                 ID_CARGA_BASE, NOMBRE_ARCHIVO, ARCHIVO, SHA256, ADVERTENCIAS, FECHA_CREACION, COMPARATIVO_JSON)
             VALUES (@id, @entidad, @periodo, @usuario, @nombreUsuario, @tipo, 'PENDIENTE', @cargaBase,
-                @nombreArchivo, @archivo, @hash, @advertencias, @fecha, @comparativoJson)
-            """, new { id, entidad, periodo, usuario, nombreUsuario, tipo = cargaBase.HasValue ? "ACTUALIZACION" : "INICIAL", cargaBase, nombreArchivo, archivo, hash = Convert.ToHexString(SHA256.HashData(archivo)), advertencias = JsonSerializer.Serialize(lectura.Advertencias), fecha, comparativoJson }, tx);
+                @nombreArchivo, NULL, @hash, NULL, @fecha, NULL)
+            """, new { id, entidad, periodo, usuario, nombreUsuario, tipo = cargaBase.HasValue ? "ACTUALIZACION" : "INICIAL", cargaBase, nombreArchivo, hash = Convert.ToHexString(SHA256.HashData(archivo)), fecha }, tx);
+        if (lectura.Advertencias.Count > 0)
+        {
+            await db.ExecuteAsync("""
+                INSERT dbo.FESE_CARGA_ADVERTENCIA (ID_CARGA, ORDEN, MENSAJE)
+                VALUES (@id, @orden, @mensaje)
+                """, lectura.Advertencias.Select((mensaje, orden) => new { id, orden, mensaje }), tx);
+        }
+        await db.ExecuteAsync("""
+            INSERT dbo.FESE_CARGA_COMPARATIVO
+                (ID_CARGA, ORDEN, ID_ENTIDAD, ENTIDAD, PERIODO, CENTRO, CODIGO, INCIDENTE, CATEGORIA, PROCEDENTE, TOTAL)
+            SELECT @id, ROW_NUMBER() OVER (ORDER BY CENTRO, CODIGO) - 1, ID_ENTIDAD, ENTIDAD,
+                   PERIODO, CENTRO, CODIGO, INCIDENTE, CATEGORIA, PROCEDENTE, TOTAL
+            FROM dbo.FESE_VW_DATOS
+            WHERE ID_ENTIDAD = @entidad AND PERIODO = @anterior
+            """, new { id, entidad, anterior }, tx);
         var tabla = new DataTable();
         tabla.Columns.Add("ID_CARGA", typeof(Guid));
         tabla.Columns.Add("CENTRO", typeof(string));
@@ -162,10 +176,45 @@ public sealed class RepositorioFese(DbFactory factory)
         await using var db = factory.Modulo("FESE");
         await db.ExecuteAsync("dbo.FESE_CANCELAR", new { IdCarga = id, IdUsuario = usuario }, commandType: CommandType.StoredProcedure);
     }
-    public async Task<byte[]> Archivo(Guid id)
+    public async Task<List<string>> Advertencias(Guid id)
     {
         await using var db = factory.Modulo("FESE");
-        return await db.QuerySingleOrDefaultAsync<byte[]>("SELECT ARCHIVO FROM dbo.FESE_CARGA WHERE ID_CARGA = @id", new { id })
+        return (await db.QueryAsync<string>("SELECT MENSAJE FROM dbo.FESE_CARGA_ADVERTENCIA WHERE ID_CARGA = @id ORDER BY ORDEN", new { id })).ToList();
+    }
+
+    public async Task<List<DatoFese>> Comparativo(Guid id)
+    {
+        await using var db = factory.Modulo("FESE");
+        return (await db.QueryAsync<DatoFese>("""
+            SELECT ID_ENTIDAD IdEntidad, ENTIDAD Entidad, PERIODO Periodo, CENTRO Centro, CODIGO Codigo,
+                   INCIDENTE Incidente, CATEGORIA Categoria, PROCEDENTE Procedente, TOTAL Total
+            FROM dbo.FESE_CARGA_COMPARATIVO
+            WHERE ID_CARGA = @id ORDER BY ORDEN
+            """, new { id })).ToList();
+    }
+
+    public async Task RecuperarCancelada(Guid id, IReadOnlyList<FilaFese> filas)
+    {
+        await using var db = factory.Modulo("FESE");
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync(IsolationLevel.Serializable);
+        var estado = await db.QuerySingleAsync<string>(
+            "SELECT ESTADO FROM dbo.FESE_CARGA WITH (UPDLOCK, HOLDLOCK) WHERE ID_CARGA = @id", new { id }, tx);
+        if (estado != "CANCELADA") throw new ArgumentException("La carga no está cancelada.");
+        if (!await db.ExecuteScalarAsync<bool>("SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.FESE_CARGA_CANCELADA_DATO WHERE ID_CARGA = @id) THEN 1 ELSE 0 END AS bit)", new { id }, tx))
+        {
+            await db.ExecuteAsync("""
+                INSERT dbo.FESE_CARGA_CANCELADA_DATO (ID_CARGA, CENTRO, CODIGO, TOTAL)
+                VALUES (@id, @Centro, @Codigo, @Total)
+                """, filas.Select(f => new { id, f.Centro, f.Codigo, f.Total }), tx);
+        }
+        await tx.CommitAsync();
+    }
+
+    public async Task<byte[]> ArchivoCanceladoLegado(Guid id)
+    {
+        await using var db = factory.Modulo("FESE");
+        return await db.QuerySingleOrDefaultAsync<byte[]>("SELECT ARCHIVO FROM dbo.FESE_CARGA WHERE ID_CARGA = @id AND ESTADO = 'CANCELADA' AND DATALENGTH(ARCHIVO) > 0", new { id })
             ?? throw new ArgumentException("El archivo todavía no está disponible.");
     }
 }
