@@ -25,7 +25,8 @@ public sealed class ErrorFeseAttribute : ExceptionFilterAttribute
         var mensaje = status == 500 ? "No se pudo completar la operación FESE. Consulte el registro del servicio." : error.Message;
         if (status == 500)
             context.HttpContext.RequestServices.GetRequiredService<ILogger<ErrorFeseAttribute>>()
-                .LogError("Error FESE {Tipo}; solicitud {Solicitud}.", error.GetType().Name, context.HttpContext.TraceIdentifier);
+                .LogError("Error FESE {Tipo}; solicitud {Solicitud}; número SQL {NumeroSql}.",
+                    error.GetType().Name, context.HttpContext.TraceIdentifier, (error as SqlException)?.Number);
         context.Result = new ObjectResult(new { mensaje }) { StatusCode = status };
         context.ExceptionHandled = true;
     }
@@ -170,7 +171,7 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         if (filas.Count == 0)
             throw new ArgumentException("No hay datos conservados para generar este acuse.");
         var comparativo = await repo.Comparativo(id);
-        if (comparativo.Count == 0)
+        if (comparativo.Count == 0 && !await repo.TieneComparativoCapturado(id))
         {
             var anterior = c.Periodo.AddMonths(-1);
             comparativo = await repo.Datos(anterior.Year, c.IdEntidad, anterior.Month);

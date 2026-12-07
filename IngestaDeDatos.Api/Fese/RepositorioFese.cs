@@ -133,9 +133,9 @@ public sealed class RepositorioFese(DbFactory factory)
         var fecha = Ahora();
         await db.ExecuteAsync("""
             INSERT dbo.FESE_CARGA(ID_CARGA, ID_ENTIDAD, PERIODO, ID_USUARIO, USUARIO, TIPO, ESTADO,
-                ID_CARGA_BASE, NOMBRE_ARCHIVO, ARCHIVO, SHA256, ADVERTENCIAS, FECHA_CREACION, COMPARATIVO_JSON)
+                ID_CARGA_BASE, NOMBRE_ARCHIVO, ARCHIVO, SHA256, ADVERTENCIAS, FECHA_CREACION, COMPARATIVO_JSON, COMPARATIVO_CAPTURADO)
             VALUES (@id, @entidad, @periodo, @usuario, @nombreUsuario, @tipo, 'PENDIENTE', @cargaBase,
-                @nombreArchivo, NULL, @hash, NULL, @fecha, NULL)
+                @nombreArchivo, NULL, @hash, NULL, @fecha, NULL, 1)
             """, new { id, entidad, periodo, usuario, nombreUsuario, tipo = cargaBase.HasValue ? "ACTUALIZACION" : "INICIAL", cargaBase, nombreArchivo, hash = Convert.ToHexString(SHA256.HashData(archivo)), fecha }, tx);
         if (lectura.Advertencias.Count > 0)
         {
@@ -180,6 +180,13 @@ public sealed class RepositorioFese(DbFactory factory)
     {
         await using var db = factory.Modulo("FESE");
         return (await db.QueryAsync<string>("SELECT MENSAJE FROM dbo.FESE_CARGA_ADVERTENCIA WHERE ID_CARGA = @id ORDER BY ORDEN", new { id })).ToList();
+    }
+
+    public async Task<bool> TieneComparativoCapturado(Guid id)
+    {
+        await using var db = factory.Modulo("FESE");
+        return await db.QuerySingleAsync<bool>(
+            "SELECT COMPARATIVO_CAPTURADO FROM dbo.FESE_CARGA WHERE ID_CARGA = @id", new { id });
     }
 
     public async Task<List<DatoFese>> Comparativo(Guid id)
