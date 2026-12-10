@@ -32,20 +32,22 @@ internal static class ExtractoRdsFese
             .FirstOrDefault(File.Exists);
     }
 
-    public static async Task<byte[]> Generar(IEnumerable<FilaRdsFese> filas, string ejecutable, CancellationToken cancelacion)
+    public static async Task<(byte[] Archivo, long Filas)> Generar(IAsyncEnumerable<FilaRdsFese> filas, string ejecutable, CancellationToken cancelacion)
     {
         var carpeta = Directory.CreateTempSubdirectory("fese-rds-");
         try
         {
             var entrada = Path.Combine(carpeta.FullName, "datos.csv");
             var salida = Path.Combine(carpeta.FullName, "datos.rds");
+            long contador = 0;
             using (var csv = new StreamWriter(entrada, false, new UTF8Encoding(false)))
             {
                 await csv.WriteLineAsync("codigo,ao,procedencia,region,estado,centro,tipo,incidente,total,mes,mes_largo,fecha");
                 var cultura = CultureInfo.GetCultureInfo("es-MX");
-                foreach (var fila in filas)
+                await foreach (var fila in filas.WithCancellation(cancelacion))
                 {
                     cancelacion.ThrowIfCancellationRequested();
+                    contador++;
                     var mes = cultura.TextInfo.ToTitleCase(cultura.DateTimeFormat.GetMonthName(fila.Periodo.Month));
                     await csv.WriteLineAsync(string.Join(",", new[]
                     {
@@ -100,7 +102,7 @@ internal static class ExtractoRdsFese
                     _ => $"Rscript terminó con código {proceso.ExitCode}."
                 });
 
-            return await File.ReadAllBytesAsync(salida, cancelacion);
+            return (await File.ReadAllBytesAsync(salida, cancelacion), contador);
         }
         finally
         {

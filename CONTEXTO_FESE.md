@@ -15,7 +15,7 @@ La API productiva corre en ingesta-api.service, puerto 5002, bajo /var/www/inges
 - Cierre general con excepciones por cuenta. Comprobar permisos en backend y SQL.
 - Reportes RDS y anual por años seleccionados. CNIEDT recibe una plantilla y obtiene el año de Llamadas 911.
 - Histórico 2018 a septiembre de 2026 migrado a SQL. La corrección de México de marzo de 2019 transforma -26 en 0. Las entregas web aceptadas prevalecen sobre el origen para entidad y mes.
-- La consulta de informes transmite bloques mensuales comprimidos desde SQL para reducir el tiempo de transferencia.
+- El RDS y el reporte anual consultan FESE_VW_EXTRACTO_RDS, que normaliza etiquetas de centros (sin distinguir mayúsculas y acentos) e incidentes por código. El RDS transmite bloques mensuales comprimidos; el anual agrega en SQL y transmite bloques anuales comprimidos. Los datos y cargas originales se conservan para auditoría.
 - Generar reportes y acuses al solicitarlos. Limpiar los temporales del exportador RDS.
 
 ## Publicación
@@ -26,6 +26,6 @@ Desde FESE.WEB ejecutar publicacion/publicar-fese.ps1 con NodeDir cuando corresp
 
 Los endpoints GET exportar y GET cniedt conservan contratos antiguos. El frontend actual usa extracto-rds, rep-anual y POST cniedt. Verificar consumidores antes de retirar rutas.
 
-La API y FESE_VW_EXTRACTO_RDS mantienen lógica equivalente de precedencia del histórico. Una futura consolidación requiere medir la consulta y coordinar SQL y API. Preservar el transporte comprimido.
+Antes de publicar esta versión ejecutar `FESE.BD/migracion/normalizar_extracto_rds.sql` en FESE. La vista conserva la precedencia de cargas aceptadas, normaliza etiquetas comunes y utiliza catálogos derivados pequeños para no recalcular el histórico por cada descarga. La migración verifica cantidades y claves mensuales antes de confirmar; medir los tiempos de RDS y reporte anual en producción.
 
 Última revisión de código de esta entrega pendiente de validación funcional con base real. La disponibilidad del servidor y el estado actual de producción deben comprobarse al desplegar.

@@ -258,48 +258,18 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         return fecha;
     }
 
-    private async Task<List<FilaRdsFese>> FilasInforme(DateTime inicio, DateTime fin, CancellationToken ct, int[]? anios = null)
-    {
-        await using var db = factory.Modulo("FESE");
-        var bloques = await db.QueryAsync<byte[]>(new CommandDefinition("""
+    private Task<List<byte[]>> BloquesRds(DateTime inicio, DateTime fin, CancellationToken ct, int[]? anios = null)
+        => ConsultarBloquesInforme("""
             SET NOCOUNT ON;
-            SELECT ID_CARGA, ID_ENTIDAD, PERIODO INTO #WebInforme
-            FROM dbo.FESE_CARGA
-            WHERE ESTADO = 'ACEPTADA' AND ID_USUARIO <> 0
-                AND PERIODO >= @inicio AND PERIODO < @fin
-                AND (@todos = 1 OR YEAR(PERIODO) IN @anios);
-
-            CREATE TABLE #EntidadesInforme (
-                ID_ENTIDAD int PRIMARY KEY,
-                Region nvarchar(100) NULL,
-                Estado nvarchar(100) NULL
-            );
-            IF EXISTS (SELECT 1 FROM #WebInforme)
-            BEGIN
-                INSERT #EntidadesInforme (ID_ENTIDAD, Region, Estado)
-                SELECT e.ID_ENTIDAD, MIN(o.Region), MIN(o.Estado)
-                FROM dbo.FESE_RDS_ORIGEN o
-                JOIN dbo.FESE_ENTIDAD e ON e.NOMBRE COLLATE Latin1_General_100_CI_AI = o.Estado COLLATE Latin1_General_100_CI_AI
-                WHERE EXISTS (SELECT 1 FROM #WebInforme w WHERE w.ID_ENTIDAD = e.ID_ENTIDAD)
-                GROUP BY e.ID_ENTIDAD;
-            END;
-
-            SELECT o.Codigo, o.Procedencia, o.Region, o.Estado, o.Centro, o.Tipo, o.Incidente, o.Total,
-                   DATEFROMPARTS(o.Anio, o.Mes, 1) Periodo, o.MesLargo, o.FechaOriginal
+            SELECT v.codigo Codigo, v.procedencia Procedencia, v.region Region, v.estado Estado,
+                   v.centro Centro, v.tipo Tipo, v.incidente Incidente, v.total Total,
+                   DATEFROMPARTS(v.ao, v.mes, 1) Periodo, v.mes_largo MesLargo, v.fecha FechaOriginal
             INTO #FilasInforme
-            FROM dbo.FESE_RDS_ORIGEN o
-            JOIN dbo.FESE_ENTIDAD e ON e.NOMBRE COLLATE Latin1_General_100_CI_AI = o.Estado COLLATE Latin1_General_100_CI_AI
-            WHERE o.Anio BETWEEN YEAR(@inicio) AND YEAR(DATEADD(day, -1, @fin))
-                AND (@todos = 1 OR o.Anio IN @anios)
-                AND (o.Anio > YEAR(@inicio) OR o.Mes >= MONTH(@inicio))
-                AND (o.Anio < YEAR(@fin) OR o.Mes < MONTH(@fin))
-                AND NOT EXISTS (SELECT 1 FROM #WebInforme w WHERE w.ID_ENTIDAD = e.ID_ENTIDAD AND w.PERIODO = DATEFROMPARTS(o.Anio, o.Mes, 1))
-            UNION ALL
-            SELECT CONVERT(nvarchar(64), d.CODIGO), CASE WHEN d.PROCEDENTE = 1 THEN N'Procedentes' ELSE N'Improcedentes' END,
-                   COALESCE(e.Region, N''), COALESCE(e.Estado, d.ENTIDAD), d.CENTRO, d.CATEGORIA, d.INCIDENTE, d.TOTAL,
-                   d.PERIODO, NULL, NULL
-            FROM dbo.FESE_VW_DATOS d JOIN #WebInforme w ON w.ID_CARGA = d.ID_CARGA
-            LEFT JOIN #EntidadesInforme e ON e.ID_ENTIDAD = d.ID_ENTIDAD
+            FROM dbo.FESE_VW_EXTRACTO_RDS v
+            WHERE v.ao BETWEEN YEAR(@inicio) AND YEAR(DATEADD(day, -1, @fin))
+                AND (@todos = 1 OR v.ao IN @anios)
+                AND (v.ao > YEAR(@inicio) OR v.mes >= MONTH(@inicio))
+                AND (v.ao < YEAR(@fin) OR v.mes < MONTH(@fin))
             OPTION (RECOMPILE);
 
             CREATE CLUSTERED INDEX IX_FilasInforme_Periodo ON #FilasInforme(Periodo);
@@ -314,20 +284,75 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
             ))
             FROM (SELECT DISTINCT Periodo FROM #FilasInforme) m
             ORDER BY m.Periodo;
-            """, new { inicio, fin, todos = anios is null, anios = anios ?? Array.Empty<int>() }, commandTimeout: 180, cancellationToken: ct));
+            """, inicio, fin, ct, anios);
 
-        var filas = new List<FilaRdsFese>();
+    private Task<List<byte[]>> BloquesAnuales(DateTime inicio, DateTime fin, CancellationToken ct, int[]? anios)
+        => ConsultarBloquesInforme("""
+            SET NOCOUNT ON;
+            -- La vista ya unifica las etiquetas. Reducir a una fila anual por clave
+            -- antes de transferir el resultado a la API, incluidos los totales cero.
+            SELECT v.ao Anio, v.codigo Codigo, MIN(v.procedencia) Procedencia,
+                   MIN(v.region) Region, UPPER(v.estado COLLATE Latin1_General_100_BIN2) Estado,
+                   v.centro COLLATE Latin1_General_100_BIN2 Centro, MIN(v.tipo) Tipo, MIN(v.incidente) Incidente,
+                   SUM(CASE WHEN v.mes = 1 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Enero,
+                   SUM(CASE WHEN v.mes = 2 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Febrero,
+                   SUM(CASE WHEN v.mes = 3 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Marzo,
+                   SUM(CASE WHEN v.mes = 4 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Abril,
+                   SUM(CASE WHEN v.mes = 5 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Mayo,
+                   SUM(CASE WHEN v.mes = 6 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Junio,
+                   SUM(CASE WHEN v.mes = 7 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Julio,
+                   SUM(CASE WHEN v.mes = 8 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Agosto,
+                   SUM(CASE WHEN v.mes = 9 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Septiembre,
+                   SUM(CASE WHEN v.mes = 10 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Octubre,
+                   SUM(CASE WHEN v.mes = 11 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Noviembre,
+                   SUM(CASE WHEN v.mes = 12 THEN CONVERT(bigint, v.total) ELSE CONVERT(bigint, 0) END) Diciembre
+            INTO #FilasAnuales
+            FROM dbo.FESE_VW_EXTRACTO_RDS v
+            WHERE v.ao BETWEEN YEAR(@inicio) AND YEAR(DATEADD(day, -1, @fin))
+                AND (@todos = 1 OR v.ao IN @anios)
+                AND (v.ao > YEAR(@inicio) OR v.mes >= MONTH(@inicio))
+                AND (v.ao < YEAR(@fin) OR v.mes < MONTH(@fin))
+            GROUP BY v.ao, v.codigo, v.estado COLLATE Latin1_General_100_BIN2, v.centro COLLATE Latin1_General_100_BIN2
+            OPTION (RECOMPILE);
+
+            CREATE CLUSTERED INDEX IX_FilasAnuales_Anio ON #FilasAnuales(Anio);
+
+            SELECT COMPRESS((
+                SELECT f.*
+                FROM #FilasAnuales f
+                WHERE f.Anio = a.Anio
+                ORDER BY f.Codigo, f.Estado, f.Centro
+                FOR JSON PATH
+            ))
+            FROM (SELECT DISTINCT Anio FROM #FilasAnuales) a
+            ORDER BY a.Anio;
+            """, inicio, fin, ct, anios);
+
+    private async Task<List<byte[]>> ConsultarBloquesInforme(string sql, DateTime inicio, DateTime fin,
+        CancellationToken ct, int[]? anios)
+    {
+        await using var db = factory.Modulo("FESE");
+        var bloques = await db.QueryAsync<byte[]>(new CommandDefinition(sql,
+            new { inicio, fin, todos = anios is null, anios = anios ?? Array.Empty<int>() },
+            commandTimeout: 180, cancellationToken: ct));
+        return bloques.ToList();
+    }
+
+    private static async IAsyncEnumerable<T> DescomprimirInforme<T>(IEnumerable<byte[]> bloques,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
         foreach (var bloque in bloques)
         {
             ct.ThrowIfCancellationRequested();
             using var comprimido = new MemoryStream(bloque);
             using var gzip = new GZipStream(comprimido, CompressionMode.Decompress);
             using var json = Encoding.CreateTranscodingStream(gzip, Encoding.Unicode, Encoding.UTF8);
-            var mes = await JsonSerializer.DeserializeAsync<List<FilaRdsFese>>(json, cancellationToken: ct)
-                ?? throw new InvalidOperationException("SQL devolvió un bloque de informe vacío.");
-            filas.AddRange(mes);
+            await foreach (var fila in JsonSerializer.DeserializeAsyncEnumerable<T>(json, cancellationToken: ct))
+            {
+                if (fila is null) throw new InvalidOperationException("SQL devolvió una fila de informe vacía.");
+                yield return fila;
+            }
         }
-        return filas;
     }
 
     private static int[] ValidarAniosInforme(int[] anios)
@@ -350,14 +375,14 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
             return StatusCode(503, new { mensaje = "Rscript no está disponible en el servidor. Configure FESE_RSCRIPT con la ruta completa del ejecutable." });
         var logger = HttpContext.RequestServices.GetRequiredService<ILogger<FeseController>>();
         var reloj = System.Diagnostics.Stopwatch.StartNew();
-        var filas = await FilasInforme(inicio, corte.AddMonths(1), ct, seleccion);
-        logger.LogInformation("Extracto RDS {Solicitud}: SQL terminó en {Milisegundos} ms con {Filas} filas.",
-            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, filas.Count);
-        if (filas.Count == 0) return NotFound(new { mensaje = "El rango no tiene datos." });
+        var bloques = await BloquesRds(inicio, corte.AddMonths(1), ct, seleccion);
+        logger.LogInformation("Extracto RDS {Solicitud}: SQL terminó en {Milisegundos} ms con {Bloques} meses.",
+            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, bloques.Count);
+        if (bloques.Count == 0) return NotFound(new { mensaje = "El rango no tiene datos." });
         reloj.Restart();
-        var archivo = await ExtractoRdsFese.Generar(filas, ejecutable, ct);
-        logger.LogInformation("Extracto RDS {Solicitud}: generación terminó en {Milisegundos} ms con {Bytes} bytes.",
-            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, archivo.Length);
+        var (archivo, filas) = await ExtractoRdsFese.Generar(DescomprimirInforme<FilaRdsFese>(bloques, ct), ejecutable, ct);
+        logger.LogInformation("Extracto RDS {Solicitud}: generación terminó en {Milisegundos} ms con {Filas} filas y {Bytes} bytes.",
+            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, filas, archivo.Length);
         return File(archivo, "application/octet-stream", $"fese-{inicio:yyyy-MM}-{corte:yyyy-MM}.rds");
     }
 
@@ -368,9 +393,17 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
             throw new UnauthorizedAccessException("El reporte requiere alcance nacional.");
         var seleccion = anios.Length > 0 ? ValidarAniosInforme(anios) : null;
         var corte = seleccion is null ? MesInforme(hasta) : new DateTime(seleccion[^1], 12, 1);
-        var filas = await FilasInforme(new DateTime(seleccion?[0] ?? 2000, 1, 1), corte.AddMonths(1), ct, seleccion);
-        if (filas.Count == 0) return NotFound(new { mensaje = "El corte no tiene datos." });
-        return File(InformeAnualFese.Generar(filas, ct), MimeExcel, $"Rep_anual{corte:yyyy-MM}.xlsx");
+        var logger = HttpContext.RequestServices.GetRequiredService<ILogger<FeseController>>();
+        var reloj = System.Diagnostics.Stopwatch.StartNew();
+        var bloques = await BloquesAnuales(new DateTime(seleccion?[0] ?? 2000, 1, 1), corte.AddMonths(1), ct, seleccion);
+        logger.LogInformation("Reporte anual {Solicitud}: SQL terminó en {Milisegundos} ms con {Bloques} años.",
+            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, bloques.Count);
+        if (bloques.Count == 0) return NotFound(new { mensaje = "El corte no tiene datos." });
+        reloj.Restart();
+        var (archivo, filas) = await InformeAnualFese.Generar(DescomprimirInforme<FilaAnualFese>(bloques, ct), ct);
+        logger.LogInformation("Reporte anual {Solicitud}: generación terminó en {Milisegundos} ms con {Filas} filas y {Bytes} bytes.",
+            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, filas, archivo.Length);
+        return File(archivo, MimeExcel, $"Rep_anual{corte:yyyy-MM}.xlsx");
     }
 
     [HttpGet("cniedt")]
