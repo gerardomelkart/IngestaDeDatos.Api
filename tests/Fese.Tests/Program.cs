@@ -111,6 +111,46 @@ hoja.Cell(1, 2).Value = 2026;
 var desconocida = libro.AddWorksheet("Centro sin encabezados");
 desconocida.Cell(1,1).Value = "Datos no reconocidos";
 Assert(lector.Leer(Guardar(libro), catalogo).Advertencias.Any(x => x.Contains("Centro sin encabezados")), "Advierte hojas que no fueron interpretadas");
+// Regresión: una hoja FESE V.2.0 con D19 sobrescrita como cero no debe omitirse.
+using (var libroEncabezado = new XLWorkbook())
+{
+    var normal = libroEncabezado.AddWorksheet("C01");
+    var afectada = libroEncabezado.AddWorksheet("C08");
+    void PrepararCentro(IXLWorksheet hojaCentro, string nombre, int cantidad)
+    {
+        hojaCentro.Cell("B18").Value = "Nombre del Centro:";
+        hojaCentro.Cell("D18").Value = nombre;
+        hojaCentro.Cell("B19").Value = "ID";
+        hojaCentro.Cell("C19").Value = "Incidente";
+        hojaCentro.Cell("D19").Value = "Cantidad";
+        hojaCentro.Cell("B20").Value = 10101;
+        hojaCentro.Cell("C20").Value = "Ejemplo";
+        hojaCentro.Cell("D20").Value = cantidad;
+    }
+
+    PrepararCentro(normal, "Centro de prueba 1", 12);
+    PrepararCentro(afectada, "Centro de prueba 2", 29);
+    afectada.Cell("D19").Value = 0;
+    var lectura = lector.Leer(Guardar(libroEncabezado), catalogo);
+    Assert(lectura.Errores.Count == 0 && lectura.Filas.Count == 2 &&
+        lectura.Filas.Single(x => x.Centro == "Centro de prueba 2").Total == 29 &&
+        lectura.Advertencias.Any(x => x.Contains("C08") && x.Contains("D19")),
+        "Lee las cantidades de una hoja FESE cuyo encabezado Cantidad se sobrescribió con 0");
+    afectada.Cell("D19").Clear();
+    lectura = lector.Leer(Guardar(libroEncabezado), catalogo);
+    Assert(lectura.Errores.Count == 0 && lectura.Filas.Count == 2 &&
+        lectura.Filas.Single(x => x.Centro == "Centro de prueba 2").Total == 29,
+        "Lee la columna de cantidades del formato FESE si D19 está vacía");
+    afectada.Cell("D19").Value = "Otra medida";
+    lectura = lector.Leer(Guardar(libroEncabezado), catalogo);
+    Assert(lectura.Errores.Any(x => x.Contains("C08") && x.Contains("Centro de prueba 2")),
+        "Un centro declarado con estructura ambigua no puede omitirse de una entrega");
+    afectada.Cell("D19").Value = "Cantidad";
+    afectada.Cell("B20").Clear();
+    lectura = lector.Leer(Guardar(libroEncabezado), catalogo);
+    Assert(lectura.Errores.Any(x => x.Contains("C08") && x.Contains("Centro de prueba 2")),
+        "Un centro declarado sin códigos legibles no se acepta como entrega parcial");
+}
 var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
 {
     ["Modulos:FESE:Conexion"] = "FESE",

@@ -67,9 +67,35 @@ public sealed class LectorFese
             if (cabecera == 0)
             {
                 var auxiliar = Normalizar(hoja.Name) is "PORTADA" or "PRESENTACION" or "INSTRUCCIONES" or "LISTA" or "DATOS" or "RESUMEN";
-                if (ultima > 0 && !auxiliar)
+                if (ultima == 0 || auxiliar) continue;
+
+                // El formato FESE V.2.0 declara el centro en B18/D18 y los
+                // encabezados ID, Incidente, Cantidad en B19:D19. Si se
+                // sobrescribe D19 con un número o se deja vacío, D sigue
+                // siendo la columna de cantidades, no se debe omitir el centro.
+                var centroDeclarado = hoja.Cell("D18").GetString().Trim();
+                var formatoCentro = Normalizar(hoja.Cell("B18").GetString()) is "NOMBRE DEL CENTRO" or "NOMBRE CENTRO";
+                if (formatoCentro && centroDeclarado.Length > 0)
+                {
+                    var tituloCantidad = hoja.Cell("D19").GetString().Trim();
+                    if (Normalizar(hoja.Cell("B19").GetString()) != "ID"
+                        || Normalizar(hoja.Cell("C19").GetString()) != "INCIDENTE"
+                        || (tituloCantidad.Length > 0 && !decimal.TryParse(tituloCantidad,
+                            NumberStyles.Number, CultureInfo.InvariantCulture, out _)))
+                    {
+                        errores.Add($"Hoja {hoja.Name}, centro {centroDeclarado}: no se identificaron las columnas de incidentes y cantidades. Corrija el formato; no se puede omitir un centro declarado.");
+                        continue;
+                    }
+                    cabecera = 19;
+                    colCodigo = 2;
+                    colTotal = 4;
+                    avisos.Add($"Hoja {hoja.Name}, centro {centroDeclarado}: encabezado Cantidad alterado o vacío en D19; se leyó la columna D del formato FESE.");
+                }
+                else
+                {
                     avisos.Add($"Hoja {hoja.Name}: no se identificaron encabezados de incidentes. Esta hoja no se incluirá; revise que no corresponda a un centro omitido.");
-                continue;
+                    continue;
+                }
             }
             // Metadatos ausentes no imponen un diseño fijo; si están declarados, deben coincidir.
             foreach (var celda in hoja.Range(1, 1, Math.Max(1, cabecera - 1), Math.Min(hoja.LastColumnUsed()?.ColumnNumber() ?? 1, 30)).CellsUsed())
@@ -116,6 +142,7 @@ public sealed class LectorFese
                 errores.Add($"Hoja {hoja.Name}: no se identificó el nombre del centro; incluya la columna Centro o la etiqueta Nombre del Centro.");
                 continue;
             }
+            var inicioFilas = filas.Count;
             for (var n = cabecera + 1; n <= ultima; n++)
             {
                 var textoCodigo = hoja.Cell(n, colCodigo).GetString().Trim();
@@ -171,6 +198,8 @@ public sealed class LectorFese
                 }
                 filas.Add(new(centro, codigo, (long)total));
             }
+            if (nombreCentro.Length > 0 && filas.Count == inicioFilas)
+                errores.Add($"Hoja {hoja.Name}, centro {nombreCentro}: no se encontraron códigos de incidente legibles; no se puede omitir el centro.");
         }
         if (filas.Count == 0) errores.Add("No se encontraron incidentes legibles. Incluya código, cantidad y nombre del centro.");
         foreach (var centro in filas.GroupBy(x => Normalizar(x.Centro)))

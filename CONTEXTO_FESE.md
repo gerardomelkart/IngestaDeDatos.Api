@@ -17,6 +17,7 @@ La API productiva corre en ingesta-api.service, puerto 5002, bajo /var/www/inges
 - Histórico 2018 a septiembre de 2026 migrado a SQL. La corrección de México de marzo de 2019 transforma -26 en 0. Las entregas web aceptadas prevalecen sobre el origen para entidad y mes.
 - El RDS y el reporte anual consultan FESE_VW_EXTRACTO_RDS, que normaliza etiquetas de centros (sin distinguir mayúsculas y acentos) e incidentes por código. El RDS transmite bloques mensuales comprimidos; el anual agrega en SQL y transmite bloques anuales comprimidos. Los datos y cargas originales se conservan para auditoría.
 - Generar reportes y acuses al solicitarlos. Limpiar los temporales del exportador RDS.
+- El formato FESE V.2.0 admite el encabezado Cantidad de D19 vacío o numérico si B18/D18 declaran el centro y B19/C19 contienen ID e Incidente. Si un centro declarado no tiene una estructura legible, se rechaza la validación en lugar de omitirlo. Las cantidades vacías o inválidas se registran como cero con advertencia.
 
 ## Publicación
 
