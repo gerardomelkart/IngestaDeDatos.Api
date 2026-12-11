@@ -48,13 +48,12 @@ internal static class ExtractoRdsFese
                 {
                     cancelacion.ThrowIfCancellationRequested();
                     contador++;
-                    var mes = cultura.TextInfo.ToTitleCase(cultura.DateTimeFormat.GetMonthName(fila.Periodo.Month));
                     await csv.WriteLineAsync(string.Join(",", new[]
                     {
                         fila.Codigo, fila.Periodo.Year.ToString(CultureInfo.InvariantCulture), fila.Procedencia,
                         fila.Region, fila.Estado, fila.Centro, fila.Tipo, fila.Incidente,
                         fila.Total.ToString(CultureInfo.InvariantCulture), fila.Periodo.Month.ToString(CultureInfo.InvariantCulture),
-                        fila.MesLargo ?? mes, fila.FechaOriginal ?? fila.Periodo.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                        fila.MesLargo ?? cultura.TextInfo.ToTitleCase(cultura.DateTimeFormat.GetMonthName(fila.Periodo.Month)), fila.FechaOriginal ?? fila.Periodo.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
                     }.Select((valor, indice) => indice is 1 or 8 or 9 ? valor : "\"" + valor.Replace("\"", "\"\"") + "\"")));
                 }
             }

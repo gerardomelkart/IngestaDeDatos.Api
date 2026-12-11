@@ -9,6 +9,55 @@ using Microsoft.IdentityModel.Tokens;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
+
+if (args.Contains("--verificar-fese"))
+{
+    try
+    {
+        var factory = new DbFactory(builder.Configuration, builder.Environment);
+        await using var db = factory.Modulo("FESE");
+        await using var auth = factory.Auth();
+        if (!string.Equals(auth.DataSource, db.DataSource, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Autenticación y FESE deben estar en el mismo servidor.");
+        await db.OpenAsync();
+        await using var comando = db.CreateCommand();
+        comando.CommandText = """
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.FESE_VERSION WHERE VERSION = 2)
+                          AND EXISTS (SELECT 1 FROM dbo.FESE_VERSION WHERE VERSION = 3)
+                          AND OBJECT_ID(N'dbo.FESE_VW_EXTRACTO_RDS', N'V') IS NOT NULL
+                          AND OBJECT_ID(N'dbo.FESE_VW_CENTROS_CANONICOS', N'V') IS NOT NULL
+                          AND OBJECT_ID(N'dbo.FESE_RDS_CENTRO_WEB', N'U') IS NOT NULL
+                          AND OBJECT_ID(N'dbo.FESE_CARGA_CANCELADA_DATO', N'U') IS NOT NULL
+                          AND OBJECT_ID(N'dbo.FESE_CARGA_ADVERTENCIA', N'U') IS NOT NULL
+                          AND OBJECT_ID(N'dbo.FESE_CARGA_COMPARATIVO', N'U') IS NOT NULL
+                          AND OBJECT_ID(N'dbo.FESE_CREDENCIAL', N'U') IS NOT NULL
+                          AND COL_LENGTH(N'dbo.FESE_CARGA', N'COMPARATIVO_CAPTURADO') IS NOT NULL
+                          AND COLUMNPROPERTY(OBJECT_ID(N'dbo.FESE_CARGA'), N'ARCHIVO', 'AllowsNull') = 1
+                          AND COLUMNPROPERTY(OBJECT_ID(N'dbo.FESE_CARGA'), N'ADVERTENCIAS', 'AllowsNull') = 1
+                          AND OBJECT_ID(N'dbo.FESE_ACEPTAR', N'P') IS NOT NULL
+                          AND OBJECT_ID(N'dbo.FESE_CANCELAR', N'P') IS NOT NULL
+                          AND HAS_PERMS_BY_NAME(N'dbo.FESE_VW_CENTROS_CANONICOS', N'OBJECT', N'SELECT') = 1
+                          AND HAS_PERMS_BY_NAME(N'dbo.FESE_ACEPTAR', N'OBJECT', N'EXECUTE') = 1
+                          AND HAS_PERMS_BY_NAME(N'dbo.FESE_CANCELAR', N'OBJECT', N'EXECUTE') = 1
+                        THEN 1 ELSE 0 END;
+            """;
+        if (Convert.ToInt32(await comando.ExecuteScalarAsync()) != 1)
+            throw new InvalidOperationException("El esquema FESE no está actualizado.");
+        await auth.OpenAsync();
+        await using var consulta = auth.CreateCommand();
+        consulta.CommandText = "SELECT COUNT(*) FROM dbo.ING_MODULO WHERE CLAVE='FESE' AND HABILITADO=1";
+        if (Convert.ToInt32(await consulta.ExecuteScalarAsync()) != 1)
+            throw new InvalidOperationException("El módulo FESE no está habilitado.");
+        Console.WriteLine("Esquema FESE y autenticación verificados.");
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"No se pudo verificar FESE ({ex.GetType().Name}). Revise la configuración y las migraciones SQL.");
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 var requests = new HttpContextAccessor();
 builder.Services.AddSingleton<IHttpContextAccessor>(requests);
 using var fileLogs = new FileLogProvider(builder.Configuration, builder.Environment.ContentRootPath, requests);
@@ -77,4 +126,5 @@ catch (Exception exception)
     Environment.ExitCode = 1;
     Console.Error.WriteLine("No fue posible iniciar o completar el proceso. Revise los logs y la configuración.");
 }
+
 

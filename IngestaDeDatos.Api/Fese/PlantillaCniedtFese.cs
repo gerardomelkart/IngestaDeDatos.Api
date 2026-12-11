@@ -41,8 +41,8 @@ internal static class PlantillaCniedtFese
         }
     }
 
-    public static void Llenar(SpreadsheetDocument documento, List<DatoFese> datos,
-        List<CargaFese> cargas, List<EntidadFese> entidades, DateTime periodo)
+    public static void Llenar(SpreadsheetDocument documento, List<TotalCniedt> datos,
+        List<EntidadFese> entidades, DateTime periodo)
     {
         try
         {
@@ -66,11 +66,37 @@ internal static class PlantillaCniedtFese
                 throw new ArgumentException("La columna del mes no coincide con el formato CNIEDT.");
 
             var catalogo = entidades.ToDictionary(x => Clave(x.Nombre), x => x.IdEntidad);
-            var aceptadas = cargas.Where(x => x.Estado == "ACEPTADA" && x.Periodo.Month == periodo.Month)
-                .Select(x => x.IdEntidad).ToHashSet();
-            if (aceptadas.Count == 0) throw new ArgumentException("El mes seleccionado no tiene entregas aceptadas.");
-            var totales = datos.Where(x => x.Procedente && x.Periodo.Month == periodo.Month)
-                .GroupBy(x => x.IdEntidad).ToDictionary(g => g.Key, g => g.Sum(x => x.Total));
+            var totales = datos.Where(x => x.Mes == periodo.Month)
+                .ToDictionary(x => x.IdEntidad, x => x.Total);
+            if (totales.Count == 0) throw new ArgumentException("El mes seleccionado no tiene entregas aceptadas.");
+
+            void Escribir(Row fila, uint indice, long? total)
+            {
+                var referencia = $"{columna}{indice}";
+                var celdas = fila.Elements<Cell>();
+                var destino = celdas.FirstOrDefault(c => c.CellReference?.Value == referencia);
+                if (destino is null)
+                {
+                    if (!total.HasValue) return;
+                    destino = new Cell { CellReference = referencia };
+                    fila.InsertBefore(destino, celdas.FirstOrDefault(c => c.CellReference?.Value is string r &&
+                        r.Length > 1 && (char.IsLetter(r[1]) || r[0] > columna)));
+                }
+                // No dejar valores o fórmulas obsoletas en un mes sin entrega.
+                destino.CellFormula = null;
+                destino.InlineString = null;
+                if (total.HasValue)
+                {
+                    destino.DataType = CellValues.Number;
+                    destino.CellValue = new CellValue(total.Value.ToString(CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    destino.DataType = null;
+                    destino.CellValue = null;
+                }
+            }
+
             var vistas = new HashSet<int>();
             for (uint indice = 3; indice <= 34; indice++)
             {
@@ -78,21 +104,17 @@ internal static class PlantillaCniedtFese
                     || !catalogo.TryGetValue(Clave(Leer(fila.Elements<Cell>().FirstOrDefault(c => c.CellReference?.Value == $"A{indice}"))), out var entidad)
                     || !vistas.Add(entidad))
                     throw new ArgumentException($"Revise la entidad de la fila {indice} en Llamadas 911.");
-                if (!aceptadas.Contains(entidad)) continue;
-                var referencia = $"{columna}{indice}";
-                var celdas = fila.Elements<Cell>();
-                var destino = celdas.FirstOrDefault(c => c.CellReference?.Value == referencia);
-                if (destino is null)
-                {
-                    destino = new Cell { CellReference = referencia };
-                    fila.InsertBefore(destino, celdas.FirstOrDefault(c => c.CellReference?.Value is string r && r.Length == referencia.Length && r[0] > columna));
-                }
-                destino.CellFormula = null;
-                destino.InlineString = null;
-                destino.DataType = CellValues.Number;
-                destino.CellValue = new CellValue(totales.GetValueOrDefault(entidad).ToString(CultureInfo.InvariantCulture));
+                Escribir(fila, indice, totales.TryGetValue(entidad, out var total) ? total : null);
             }
+            if (!filas.TryGetValue(35, out var nacional))
+                throw new ArgumentException("La plantilla no contiene la fila 35 del total nacional.");
+            Escribir(nacional, 35, vistas.Count == 32 && vistas.All(totales.ContainsKey)
+                ? vistas.Sum(e => totales[e]) : null);
             parte.Worksheet.Save();
+            if (libro.CalculationChainPart is { } cadena) libro.DeletePart(cadena);
+            var calculo = libro.Workbook.CalculationProperties ??= new CalculationProperties();
+            calculo.FullCalculationOnLoad = true;
+            libro.Workbook.Save();
         }
         catch (Exception ex) when (ex is OpenXmlPackageException or IOException or System.Xml.XmlException)
         {

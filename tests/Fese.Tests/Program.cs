@@ -1,3 +1,5 @@
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Spreadsheet;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.FileProviders;
@@ -60,9 +62,8 @@ Assert(AccesoFese.Entidad(u, null) == 7, "El enlace conserva su entidad");
 try { AccesoFese.Entidad(u, 1); throw new Exception("Se permitió otra entidad"); }
 catch (UnauthorizedAccessException) { Console.WriteLine("OK: Impide otra entidad"); }
 var entidades = Enumerable.Range(1, 32).Select(i => new EntidadFese(i, "Entidad " + i)).ToList();
-var cargas = new List<CargaFese> { new() { IdEntidad = 1, Estado = "ACEPTADA", Periodo = new(2026, 9, 1) } };
-var datos = new List<DatoFese> { new() { IdEntidad = 1, Entidad = "Entidad 1", Periodo = new(2026, 9, 1), Centro = "Centro ficticio", Codigo = 10101, Incidente = "Ejemplo", Categoria = "MÉDICO", Procedente = true, Total = 12 } };
-using (var cniedt = new XLWorkbook(new MemoryStream(ExportacionesFese.Cniedt(datos, cargas, entidades, 2026))))
+var totales = new List<TotalCniedt> { new(1, 9, 12) };
+using (var cniedt = new XLWorkbook(new MemoryStream(ExportacionesFese.Cniedt(totales, entidades, 2026))))
 {
     Assert(cniedt.Worksheet("Llamadas 911").Cell(3, 10).GetValue<long>() == 12, "CNIEDT ubica septiembre en columna J");
     Assert(cniedt.Worksheet("Llamadas 911").Cell(4, 10).IsEmpty(), "CNIEDT no inventa ceros para entidades sin entrega");
@@ -83,10 +84,6 @@ Rechaza(() => PoliticaEntregaFese.Validar(new(2026, 11, 1), false, false, enero)
 Rechaza(() => PoliticaEntregaFese.Validar(new(2026, 12, 1), false, true, enero), "Una entrega existente se envía por Actualizaciones");
 Rechaza(() => PoliticaEntregaFese.Validar(new(2026, 9, 1), true, false, enero), "Una actualización necesita entrega aceptada");
 Rechaza(() => PoliticaEntregaFese.Validar(new(2027, 1, 1), true, true, enero), "Las actualizaciones no admiten meses sin cerrar");
-var qa = Path.Combine(Path.GetTempPath(), "fese-test-exports");
-Directory.CreateDirectory(qa);
-File.WriteAllBytes(Path.Combine(qa, "acuse.pdf"), pdf);
-File.WriteAllBytes(Path.Combine(qa, "cniedt.xlsx"), ExportacionesFese.Cniedt(datos, cargas, entidades, 2026));
 var categoriasAcuse = new[] { "MÉDICO", "PROTECCIÓN CIVIL", "SEGURIDAD", "SERVICIOS PÚBLICOS", "ASISTENCIA", "OTROS SERVICIOS", "IMPROCEDENTES" };
 var catalogoAcuse = categoriasAcuse.Select((c, i) => new IncidenteFese { Codigo = (i + 1) * 10000, Categoria = c, Procedente = i < 6 }).ToList();
 var filasAcuse = catalogoAcuse.Select((c, i) => new FilaFese("Centro de prueba", c.Codigo, 1000 + i * 100)).ToList();
@@ -95,8 +92,6 @@ var cargaAcuse = new CargaFese { IdCarga = Guid.NewGuid(), Entidad = "Entidad de
 var definitivo = ExportacionesFese.Acuse(cargaAcuse, filasAcuse, previasAcuse, catalogoAcuse, true, cargaAcuse.FechaCreacion);
 Assert(System.Text.Encoding.Latin1.GetString(definitivo).Contains("certifica") && !System.Text.Encoding.Latin1.GetString(definitivo).Contains("(PREVIO) Tj"), "Solo el definitivo certifica la entrega");
 Assert(System.Text.Encoding.Latin1.GetString(definitivo).Contains("0 0 1 rg"), "El comprobante resalta variaciones significativas en azul");
-File.WriteAllBytes(Path.Combine(qa, "comprobante.pdf"), definitivo);
-cargaAcuse.Advertencias = System.Text.Json.JsonSerializer.Serialize(Enumerable.Range(1, 80).Select(i => $"Centro de prueba {i}: revise la variación reportada respecto del mes anterior."));
 var conAdvertencias = ExportacionesFese.Acuse(cargaAcuse, filasAcuse, [], catalogoAcuse, false);
 var textoConAdvertencias = System.Text.Encoding.Latin1.GetString(conAdvertencias);
 Assert(!textoConAdvertencias.Contains("Observaciones:") && !textoConAdvertencias.Contains("Centro de prueba 1: revise"), "El acuse omite las advertencias de validación");
@@ -134,7 +129,73 @@ var reglasPassword = new IngestaDeDatos.Api.Configuration.ReglasDdcpOptions { Pa
 Assert(PasswordFese.ValidarNueva("password01", hashInicialFese, reglasPassword) is not null, "No permite conservar la contrasena inicial al cambiarla");
 Assert(PasswordFese.ValidarNueva("NuevaClave2026!", hashInicialFese, reglasPassword) is null, "Acepta una nueva contrasena distinta que cumple las reglas");
 Assert(PasswordFese.ValidarNueva("corta", hashInicialFese, reglasPassword) is not null, "El cambio respeta las reglas de longitud");
+// Una equivalencia expresa de centro no puede duplicar incidentes al validar.
+var nombreVigente = "San Francisco del Rincon - Purísima del Rincón";
+var equivalencias = new Dictionary<string, string>
+{
+    [LectorFese.Normalizar("San Francisco del Rincon")] = nombreVigente,
+    [LectorFese.Normalizar(nombreVigente)] = nombreVigente
+};
+using (var alias = new XLWorkbook())
+{
+    var h = alias.AddWorksheet("Centro");
+    h.Cell(1, 1).Value = "Centro"; h.Cell(1, 2).Value = "Código"; h.Cell(1, 3).Value = "Cantidad";
+    h.Cell(2, 1).Value = "San Francisco del Rincón"; h.Cell(2, 2).Value = 10101; h.Cell(2, 3).Value = 12;
+    var cargaAlias = lector.Leer(Guardar(alias), catalogo, centros: equivalencias);
+    Assert(cargaAlias.Errores.Count == 0 && cargaAlias.Filas.Single().Centro == nombreVigente, "Resuelve el alias anterior al nombre canónico");
+    h.Cell(3, 1).Value = nombreVigente; h.Cell(3, 2).Value = 10101; h.Cell(3, 3).Value = 99;
+    Assert(lector.Leer(Guardar(alias), catalogo, centros: equivalencias).Errores.Count > 0, "Rechaza dos aliases con el mismo código");
+    h.Cell(2, 1).Value = "C4-Obregón"; h.Cell(3, 1).Value = "c4  obregon";
+    Assert(lector.Leer(Guardar(alias), catalogo).Errores.Count > 0, "Rechaza duplicados por espacios, signos, acentos y mayúsculas");
+}
+using (var formatoCniedt = new XLWorkbook())
+{
+    var h = formatoCniedt.AddWorksheet("Llamadas 911");
+    h.Cell("A1").Value = "Llamadas procedentes 911 2026";
+    h.Cell("J2").Value = "septiembre";
+    for (var i = 1; i <= 32; i++)
+    {
+        h.Cell(i + 2, 1).Value = "Entidad " + i;
+        h.Cell(i + 2, 10).Value = 999;
+        h.Cell(i + 2, 9).Value = 77;
+    }
+    h.Cell("A35").Value = "Total";
+    h.Cell("J35").FormulaA1 = "SUM(J3:J34)";
+    formatoCniedt.AddWorksheet("Otra hoja").Cell("A1").Value = 123;
+    var bytesPlantilla = Guardar(formatoCniedt);
+    foreach (var completo in new[] { false, true })
+    {
+        using var memoria = new MemoryStream();
+        memoria.Write(bytesPlantilla); memoria.Position = 0;
+        using (var documento = SpreadsheetDocument.Open(memoria, true))
+        {
+            var resumen = completo ? Enumerable.Range(1, 32).Select(i => new TotalCniedt(i, 9, 10)).ToList() : totales;
+            Assert(PlantillaCniedtFese.LeerAnio(documento) == 2026, "Lee el año de la plantilla");
+            PlantillaCniedtFese.Llenar(documento, resumen, entidades, new DateTime(2026, 9, 1));
+        }
+        memoria.Position = 0;
+        using var salida = new XLWorkbook(memoria);
+        var hojaSalida = salida.Worksheet("Llamadas 911");
+        Assert(hojaSalida.Cell("J3").GetValue<long>() == (completo ? 10 : 12), "CNIEDT escribe el total de la entidad");
+        Assert(completo ? hojaSalida.Cell("J4").GetValue<long>() == 10 : hojaSalida.Cell("J4").IsEmpty(), "CNIEDT elimina cifras anteriores de entidades sin entrega");
+        Assert(completo ? hojaSalida.Cell("J35").GetValue<long>() == 320 : hojaSalida.Cell("J35").IsEmpty(), "CNIEDT guarda el nacional exacto o lo deja vacío");
+        Assert(!hojaSalida.Cell("J35").HasFormula && hojaSalida.Cell("I3").GetValue<long>() == 77 && salida.Worksheet("Otra hoja").Cell("A1").GetValue<long>() == 123, "CNIEDT no conserva un nacional desactualizado ni modifica otros meses u hojas");
+    }
+}
+var (archivoAnual, filasAnuales) = await InformeAnualFese.Generar(FilasInformePrueba(), CancellationToken.None);
+using (var anual = new XLWorkbook(new MemoryStream(archivoAnual)))
+{
+    var h = anual.Worksheet(1);
+    Assert(filasAnuales == 1 && h.Cell("F2").GetString() == nombreVigente && h.Cell("R2").GetValue<long>() == 11636 && h.Cell("S2").GetValue<long>() == 11862, "Excel anual conserva la clave y las cantidades de octubre y noviembre");
+}
 Console.WriteLine("Pruebas correctas");
+
+static async IAsyncEnumerable<FilaAnualFese> FilasInformePrueba()
+{
+    await Task.CompletedTask;
+    yield return new(2026, "10101", "Procedentes", "OCCIDENTE", "GUANAJUATO", "San Francisco del Rincon - Purísima del Rincón", "MÉDICO", "Ejemplo",
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 11636, 11862, 0);
+}
 
 static void Rechaza(Action accion, string mensaje)
 {

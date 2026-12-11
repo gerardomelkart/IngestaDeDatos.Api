@@ -12,6 +12,8 @@
   <ItemGroup>
     <Folder Include="logs\" />
     <EmbeddedResource Include="Fese/Recursos/encabezado.base64" />
+    <InternalsVisibleTo Include="Fese.Tests" />
   </ItemGroup>
 </Project>
+
 

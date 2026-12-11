@@ -20,12 +20,12 @@ La API productiva corre en ingesta-api.service, puerto 5002, bajo /var/www/inges
 
 ## Publicación
 
-Desde FESE.WEB ejecutar publicacion/publicar-fese.ps1 con NodeDir cuando corresponda. Compila frontend y API Linux, audita dependencias de producción, empaqueta, sube y abre SSH siiid. Ejecutar el comando instalar-fese.sh que imprime el script. El servicio compartido reinicia brevemente. Probar una consulta autenticada de DDCP y los flujos FESE después de publicar. El instalador conserva dos respaldos completos y limpia el paquete usado al tener éxito. Aplicar SQL por separado según la entrega.
+Desde FESE.WEB ejecutar publicacion/publicar-fese.ps1 con NodeDir cuando corresponda. Compila frontend y API Linux, audita dependencias de producción, empaqueta, sube y abre SSH siiid. Ejecutar el comando instalar-fese.sh que imprime el script. El servicio compartido reinicia brevemente. Probar una consulta autenticada de DDCP y los flujos FESE después de publicar. El instalador conserva dos respaldos completos y limpia el paquete usado al tener éxito. Para el mantenimiento actual aplicar primero `migracion/normalizar_extracto_rds.sql` y después `estructura/03_confirmacion.sql` en FESE. El instalador exige las versiones 2 y 3 del esquema.
 
 ## Revisión de mantenimiento
 
 Los endpoints GET exportar y GET cniedt conservan contratos antiguos. El frontend actual usa extracto-rds, rep-anual y POST cniedt. Verificar consumidores antes de retirar rutas.
 
-Antes de publicar esta versión ejecutar `FESE.BD/migracion/normalizar_extracto_rds.sql` en FESE. La vista conserva la precedencia de cargas aceptadas, normaliza etiquetas comunes y utiliza catálogos derivados pequeños para no recalcular el histórico por cada descarga. La migración verifica cantidades y claves mensuales antes de confirmar; medir los tiempos de RDS y reporte anual en producción.
+La API utiliza FESE_VW_EXTRACTO_RDS como fuente de informes; la vista y FESE_ACEPTAR comparten las equivalencias de FESE_VW_CENTROS_CANONICOS. Las cargas nuevas registran sus centros canónicos en un catálogo pequeño.
 
-Última revisión de código de esta entrega pendiente de validación funcional con base real. La disponibilidad del servidor y el estado actual de producción deben comprobarse al desplegar.
+La publicación ejecuta las pruebas Fese.Tests y verifica el esquema antes de detener el servicio. Las pruebas de SQL que escriben fixtures se limitan a FESE_DEV; en FESE usar verificacion/verificar_mantenimiento.sql (solo lectura). Medir los tiempos reales de informes y contrastar el último corte tras publicar.

@@ -14,6 +14,12 @@ public sealed class LectorFese
         return Regex.Replace(limpio.ToUpperInvariant(), @"[^A-Z0-9]+", " ").Trim();
     }
 
+    public static string ClaveCentro(string nombre, IReadOnlyDictionary<string, string> centros)
+    {
+        var clave = Normalizar(nombre);
+        return Normalizar(centros.TryGetValue(clave, out var canonico) ? canonico : nombre);
+    }
+
     private static string EntidadClave(string nombre) => Normalizar(nombre) switch
     {
         "DISTRITO FEDERAL" or "CDMX" => "CIUDAD DE MEXICO",
@@ -24,13 +30,14 @@ public sealed class LectorFese
         var clave => clave
     };
 
-    public LecturaFese Leer(byte[] archivo, IReadOnlyCollection<IncidenteFese> catalogo, string? entidadEsperada = null, DateTime? periodo = null, bool permitirAnioDistinto = false)
+    public LecturaFese Leer(byte[] archivo, IReadOnlyCollection<IncidenteFese> catalogo, string? entidadEsperada = null, DateTime? periodo = null, bool permitirAnioDistinto = false, IReadOnlyDictionary<string, string>? centros = null)
     {
         var filas = new List<FilaFese>();
         var errores = new List<string>();
         var avisos = new List<string>();
         var claves = catalogo.Select(x => x.Codigo).ToHashSet();
         var vistas = new HashSet<(string, int)>();
+        var nombres = centros is null ? new Dictionary<string, string>() : centros.ToDictionary(x => x.Key, x => x.Value);
         using var stream = new MemoryStream(archivo);
         using var libro = new XLWorkbook(stream);
         foreach (var hoja in libro.Worksheets)
@@ -134,6 +141,21 @@ public sealed class LectorFese
                 if (centro.Length is 0 or > 160)
                 {
                     errores.Add($"{hoja.Name}, fila {n}: indique un centro de hasta 160 caracteres.");
+                    continue;
+                }
+                var claveCentro = Normalizar(centro);
+                if (claveCentro.Length == 0)
+                {
+                    errores.Add($"{hoja.Name}, fila {n}: el centro no contiene un nombre válido.");
+                    continue;
+                }
+                if (nombres.TryGetValue(claveCentro, out var canonico))
+                    centro = canonico;
+                else
+                    nombres.Add(claveCentro, centro);
+                if (centro.Length > 160)
+                {
+                    errores.Add($"{hoja.Name}, fila {n}: el nombre canónico del centro excede 160 caracteres.");
                     continue;
                 }
                 var texto = hoja.Cell(n, colTotal).GetString().Trim();

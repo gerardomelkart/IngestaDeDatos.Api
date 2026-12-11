@@ -21,6 +21,7 @@ public sealed class ErrorFeseAttribute : ExceptionFilterAttribute
     public override void OnException(ExceptionContext context)
     {
         var error = context.Exception;
+        if (error is OperationCanceledException && context.HttpContext.RequestAborted.IsCancellationRequested) return;
         var status = error is UnauthorizedAccessException ? 403 : error is ArgumentException ? 400 : error is SqlException sql && sql.Number is >= 51000 and <= 51999 ? 409 : 500;
         var mensaje = status == 500 ? "No se pudo completar la operación FESE. Consulte el registro del servicio." : error.Message;
         if (status == 500)
@@ -35,6 +36,7 @@ public sealed class ErrorFeseAttribute : ExceptionFilterAttribute
 [ApiController, Authorize, Route("api/fese"), ErrorFese, ServiceFilter(typeof(PasswordFeseFilter))]
 public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, PermisosFese permisos, PasswordFese password, DbFactory factory, LectorFese lector, UsuariosService usuarios, IOptions<ReglasDdcpOptions> reglas) : ControllerBase
 {
+    private static readonly SemaphoreSlim InformesPesados = new(1, 1);
     private const string MimeExcel = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private static void Anio(int anio)
     {
@@ -94,32 +96,19 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         var catalogo = await repo.Catalogo();
         var entidadNombre = (await repo.Entidades()).SingleOrDefault(e => e.IdEntidad == entidad)?.Nombre
             ?? throw new ArgumentException("La entidad está deshabilitada.");
+        var centros = await repo.Centros(entidad);
         LecturaFese lectura;
         try { lectura = lector.Leer(bytes, catalogo, entidadNombre, periodo,
-            permitirAnioDistinto: !actualizacion && usuario.EsNacional && usuario.PuedeAdministrarUsuarios); }
+            permitirAnioDistinto: !actualizacion && usuario.EsNacional && usuario.PuedeAdministrarUsuarios, centros: centros); }
         catch (Exception ex) when (ex is not SqlException)
         {
             throw new ArgumentException("No fue posible leer el libro de Excel. Revise que sea válido y no esté protegido.");
         }
         if (lectura.Errores.Count > 0) return BadRequest(new { mensaje = "Revise la información del archivo.", errores = lectura.Errores, advertencias = lectura.Advertencias });
-        await using (var db = factory.Modulo("FESE"))
-        {
-            var previos = (await db.QueryAsync<DatoFese>("SELECT PERIODO Periodo, CENTRO Centro, CODIGO Codigo, TOTAL Total FROM dbo.FESE_DATO WHERE ID_ENTIDAD = @entidad AND PERIODO < @periodo", new { entidad, periodo }, commandTimeout: 180)).ToList();
-            foreach (var centro in lectura.Filas.GroupBy(x => LectorFese.Normalizar(x.Centro)))
-            {
-                var anteriores = previos.Where(x => LectorFese.Normalizar(x.Centro) == centro.Key).ToList();
-                if (anteriores.Count == 0) lectura.Advertencias.Add($"Centro nuevo o sin histórico: {centro.First().Centro}.");
-                foreach (var grupo in anteriores.GroupBy(x => x.Periodo))
-                {
-                    var orden = centro.OrderBy(x => x.Codigo).Select(x => (x.Codigo, x.Total));
-                    if (orden.SequenceEqual(grupo.OrderBy(x => x.Codigo).Select(x => (x.Codigo, x.Total))))
-                        lectura.Advertencias.Add($"{centro.First().Centro}: distribución idéntica a {grupo.Key:yyyy-MM}; confirme que corresponde al periodo seleccionado.");
-                }
-            }
-        }
+        await repo.AdvertirHistorico(entidad, periodo, lectura, centros);
         var actuales = await repo.Datos(anio, entidad, mes);
-        var recibidos = lectura.Filas.Select(x => LectorFese.Normalizar(x.Centro)).ToHashSet();
-        foreach (var centro in actuales.Select(x => x.Centro).Distinct().Where(x => !recibidos.Contains(LectorFese.Normalizar(x))))
+        var recibidos = lectura.Filas.Select(x => LectorFese.ClaveCentro(x.Centro, centros)).ToHashSet();
+        foreach (var centro in actuales.Select(x => x.Centro).Distinct().Where(x => !recibidos.Contains(LectorFese.ClaveCentro(x, centros))))
             lectura.Advertencias.Add($"La actualización eliminará el centro {centro} del periodo porque no está en el archivo nuevo. Revise las diferencias antes de aceptar.");
         var nombre = Path.GetFileName(archivo.FileName.Replace('\\', '/'));
         if (nombre.Length > 255) throw new ArgumentException("El nombre del archivo es demasiado largo.");
@@ -143,13 +132,14 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         var c = await Autorizada(id);
         var filas = await repo.Filas(c);
         var baseFilas = c.IdCargaBase.HasValue ? await repo.Filas(await repo.Carga(c.IdCargaBase.Value)) : [];
-        var antiguos = baseFilas.ToDictionary(x => (LectorFese.Normalizar(x.Centro), x.Codigo));
-        var nuevos = filas.ToDictionary(x => (LectorFese.Normalizar(x.Centro), x.Codigo));
+        var centros = await repo.Centros(c.IdEntidad);
+        var antiguos = baseFilas.ToDictionary(x => (LectorFese.ClaveCentro(x.Centro, centros), x.Codigo));
+        var nuevos = filas.ToDictionary(x => (LectorFese.ClaveCentro(x.Centro, centros), x.Codigo));
         var diferencias = antiguos.Keys.Union(nuevos.Keys).Select(k => new DiferenciaFese(
             nuevos.GetValueOrDefault(k)?.Centro ?? antiguos[k].Centro, k.Codigo,
             antiguos.TryGetValue(k, out var a) ? a.Total : null,
             nuevos.TryGetValue(k, out var n) ? n.Total : null)).Where(x => x.Anterior != x.Nuevo).ToList();
-        return Ok(new { carga = c, advertencias = await repo.Advertencias(id), total = filas.Sum(x => x.Total), centros = filas.Select(x => x.Centro).Distinct().Count(), diferencias });
+        return Ok(new { carga = c, advertencias = await repo.Advertencias(id), total = filas.Sum(x => x.Total), centros = filas.Select(x => LectorFese.ClaveCentro(x.Centro, centros)).Distinct().Count(), diferencias });
     }
     [HttpGet("cargas/{id:guid}/diferencias")]
     public async Task<IActionResult> Diferencias(Guid id)
@@ -157,7 +147,7 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         var c = await Autorizada(id);
         var filas = await repo.Filas(c);
         var anteriores = c.IdCargaBase.HasValue ? await repo.Filas(await repo.Carga(c.IdCargaBase.Value)) : [];
-        return File(ExportacionesFese.Diferencias(anteriores, filas), MimeExcel, $"FESE-diferencias-{id}.xlsx");
+        return File(ExportacionesFese.Diferencias(anteriores, filas, await repo.Centros(c.IdEntidad)), MimeExcel, $"FESE-diferencias-{id}.xlsx");
     }
     [HttpGet("cargas/{id:guid}/acuse")]
     public async Task<IActionResult> Acuse(Guid id)
@@ -178,7 +168,7 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         }
         var definitivo = c.Estado is "ACEPTADA" or "SUSTITUIDA";
         var fecha = c.FechaAceptacion ?? c.FechaCreacion;
-        var pdf = ExportacionesFese.Acuse(c, filas, comparativo, await repo.Catalogo(), definitivo, fecha);
+        var pdf = ExportacionesFese.Acuse(c, filas, comparativo, await repo.Catalogo(incluirInactivos: true), definitivo, fecha);
         return File(pdf, "application/pdf", nombre);
     }
     [HttpPost("cargas/{id:guid}/aceptar")]
@@ -208,7 +198,7 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
     {
         var c = await Autorizada(id);
         var filas = await repo.Filas(c);
-        var catalogo = await repo.Catalogo();
+        var catalogo = await repo.Catalogo(incluirInactivos: true);
         if (filas.Count == 0 && c.Estado == "CANCELADA")
         {
             var archivo = await repo.ArchivoCanceladoLegado(id);
@@ -240,14 +230,20 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         return File(ExportacionesFese.Excel(datos, anual: false), MimeExcel, Path.ChangeExtension(c.NombreArchivo, ".xlsx"));
     }
     [HttpGet("exportar")]
-    public async Task<IActionResult> Exportar(int anio, int? idEntidad, int? mes, string? categoria, int? codigo, bool anual = false)
+    public async Task<IActionResult> Exportar(int anio, int? idEntidad, int? mes, string? categoria, int? codigo, bool anual = false, CancellationToken ct = default)
     {
         Anio(anio);
         if (mes.HasValue && mes is < 1 or > 12) throw new ArgumentException("Mes inválido.");
         var u = await acceso.Actual(User);
         var entidad = u.EsNacional && idEntidad is null ? (int?)null : AccesoFese.Entidad(u, idEntidad);
-        var datos = (await repo.Datos(anio, entidad, mes)).Where(x => (string.IsNullOrEmpty(categoria) || x.Categoria == categoria) && (!codigo.HasValue || x.Codigo == codigo));
-        return File(ExportacionesFese.Excel(datos, anual), MimeExcel, $"FESE-{anio}-{(anual ? "anual" : "consulta")}.xlsx");
+        if (!await InformesPesados.WaitAsync(0, ct))
+            return StatusCode(429, new { mensaje = "Ya se está generando otro informe nacional. Intente nuevamente cuando termine." });
+        try
+        {
+            var datos = (await repo.DatosInforme(anio, entidad, mes)).Where(x => (string.IsNullOrEmpty(categoria) || x.Categoria == categoria) && (!codigo.HasValue || x.Codigo == codigo));
+            return File(ExportacionesFese.Excel(datos, anual), MimeExcel, $"FESE-{anio}-{(anual ? "anual" : "consulta")}.xlsx");
+        }
+        finally { InformesPesados.Release(); }
     }
     private static DateTime MesInforme(string? texto)
     {
@@ -366,24 +362,30 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
     {
         if (!(await acceso.Actual(User)).EsNacional)
             throw new UnauthorizedAccessException("El extracto requiere alcance nacional.");
-        var seleccion = anios.Length > 0 ? ValidarAniosInforme(anios) : null;
-        var inicio = seleccion is null ? MesInforme(desde) : new DateTime(seleccion[0], 1, 1);
-        var corte = seleccion is null ? MesInforme(hasta) : new DateTime(seleccion[^1], 12, 1);
-        if (inicio > corte) throw new ArgumentException("El mes inicial debe ser anterior o igual al final.");
-        var ejecutable = ExtractoRdsFese.BuscarEjecutable();
-        if (ejecutable is null)
-            return StatusCode(503, new { mensaje = "Rscript no está disponible en el servidor. Configure FESE_RSCRIPT con la ruta completa del ejecutable." });
-        var logger = HttpContext.RequestServices.GetRequiredService<ILogger<FeseController>>();
-        var reloj = System.Diagnostics.Stopwatch.StartNew();
-        var bloques = await BloquesRds(inicio, corte.AddMonths(1), ct, seleccion);
-        logger.LogInformation("Extracto RDS {Solicitud}: SQL terminó en {Milisegundos} ms con {Bloques} meses.",
-            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, bloques.Count);
-        if (bloques.Count == 0) return NotFound(new { mensaje = "El rango no tiene datos." });
-        reloj.Restart();
-        var (archivo, filas) = await ExtractoRdsFese.Generar(DescomprimirInforme<FilaRdsFese>(bloques, ct), ejecutable, ct);
-        logger.LogInformation("Extracto RDS {Solicitud}: generación terminó en {Milisegundos} ms con {Filas} filas y {Bytes} bytes.",
-            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, filas, archivo.Length);
-        return File(archivo, "application/octet-stream", $"fese-{inicio:yyyy-MM}-{corte:yyyy-MM}.rds");
+        if (!await InformesPesados.WaitAsync(0, ct))
+            return StatusCode(429, new { mensaje = "Ya se está generando otro informe nacional. Intente nuevamente cuando termine." });
+        try
+        {
+            var seleccion = anios.Length > 0 ? ValidarAniosInforme(anios) : null;
+            var inicio = seleccion is null ? MesInforme(desde) : new DateTime(seleccion[0], 1, 1);
+            var corte = seleccion is null ? MesInforme(hasta) : new DateTime(seleccion[^1], 12, 1);
+            if (inicio > corte) throw new ArgumentException("El mes inicial debe ser anterior o igual al final.");
+            var ejecutable = ExtractoRdsFese.BuscarEjecutable();
+            if (ejecutable is null)
+                return StatusCode(503, new { mensaje = "Rscript no está disponible en el servidor. Configure FESE_RSCRIPT con la ruta completa del ejecutable." });
+            var logger = HttpContext.RequestServices.GetRequiredService<ILogger<FeseController>>();
+            var reloj = System.Diagnostics.Stopwatch.StartNew();
+            var bloques = await BloquesRds(inicio, corte.AddMonths(1), ct, seleccion);
+            logger.LogInformation("Extracto RDS {Solicitud}: SQL terminó en {Milisegundos} ms con {Bloques} meses.",
+                HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, bloques.Count);
+            if (bloques.Count == 0) return NotFound(new { mensaje = "El rango no tiene datos." });
+            reloj.Restart();
+            var (archivo, filas) = await ExtractoRdsFese.Generar(DescomprimirInforme<FilaRdsFese>(bloques, ct), ejecutable, ct);
+            logger.LogInformation("Extracto RDS {Solicitud}: generación terminó en {Milisegundos} ms con {Filas} filas y {Bytes} bytes.",
+                HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, filas, archivo.Length);
+            return File(archivo, "application/octet-stream", $"fese-{inicio:yyyy-MM}-{corte:yyyy-MM}.rds");
+        }
+        finally { InformesPesados.Release(); }
     }
 
     [HttpGet("rep-anual")]
@@ -391,19 +393,25 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
     {
         if (!(await acceso.Actual(User)).EsNacional)
             throw new UnauthorizedAccessException("El reporte requiere alcance nacional.");
-        var seleccion = anios.Length > 0 ? ValidarAniosInforme(anios) : null;
-        var corte = seleccion is null ? MesInforme(hasta) : new DateTime(seleccion[^1], 12, 1);
-        var logger = HttpContext.RequestServices.GetRequiredService<ILogger<FeseController>>();
-        var reloj = System.Diagnostics.Stopwatch.StartNew();
-        var bloques = await BloquesAnuales(new DateTime(seleccion?[0] ?? 2000, 1, 1), corte.AddMonths(1), ct, seleccion);
-        logger.LogInformation("Reporte anual {Solicitud}: SQL terminó en {Milisegundos} ms con {Bloques} años.",
-            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, bloques.Count);
-        if (bloques.Count == 0) return NotFound(new { mensaje = "El corte no tiene datos." });
-        reloj.Restart();
-        var (archivo, filas) = await InformeAnualFese.Generar(DescomprimirInforme<FilaAnualFese>(bloques, ct), ct);
-        logger.LogInformation("Reporte anual {Solicitud}: generación terminó en {Milisegundos} ms con {Filas} filas y {Bytes} bytes.",
-            HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, filas, archivo.Length);
-        return File(archivo, MimeExcel, $"Rep_anual{corte:yyyy-MM}.xlsx");
+        if (!await InformesPesados.WaitAsync(0, ct))
+            return StatusCode(429, new { mensaje = "Ya se está generando otro informe nacional. Intente nuevamente cuando termine." });
+        try
+        {
+            var seleccion = anios.Length > 0 ? ValidarAniosInforme(anios) : null;
+            var corte = seleccion is null ? MesInforme(hasta) : new DateTime(seleccion[^1], 12, 1);
+            var logger = HttpContext.RequestServices.GetRequiredService<ILogger<FeseController>>();
+            var reloj = System.Diagnostics.Stopwatch.StartNew();
+            var bloques = await BloquesAnuales(new DateTime(seleccion?[0] ?? 2000, 1, 1), corte.AddMonths(1), ct, seleccion);
+            logger.LogInformation("Reporte anual {Solicitud}: SQL terminó en {Milisegundos} ms con {Bloques} años.",
+                HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, bloques.Count);
+            if (bloques.Count == 0) return NotFound(new { mensaje = "El corte no tiene datos." });
+            reloj.Restart();
+            var (archivo, filas) = await InformeAnualFese.Generar(DescomprimirInforme<FilaAnualFese>(bloques, ct), ct);
+            logger.LogInformation("Reporte anual {Solicitud}: generación terminó en {Milisegundos} ms con {Filas} filas y {Bytes} bytes.",
+                HttpContext.TraceIdentifier, reloj.ElapsedMilliseconds, filas, archivo.Length);
+            return File(archivo, MimeExcel, $"Rep_anual{corte:yyyy-MM}.xlsx");
+        }
+        finally { InformesPesados.Release(); }
     }
 
     [HttpGet("cniedt")]
@@ -413,7 +421,7 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         if (!(await acceso.Actual(User)).EsNacional)
             throw new UnauthorizedAccessException("El formato nacional requiere alcance nacional.");
         var nacional = await repo.Nacional(anio);
-        return File(ExportacionesFese.Cniedt(nacional.Datos, nacional.Cargas, nacional.Entidades, anio),
+        return File(ExportacionesFese.Cniedt(nacional.Totales, nacional.Entidades, anio),
             MimeExcel, $"Formato-CNIEDT-{anio}.xlsx");
     }
 
@@ -436,8 +444,8 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
             anio = PlantillaCniedtFese.LeerAnio(documento);
             Anio(anio);
             var periodo = new DateTime(anio, mes, 1);
-            var nacional = await repo.Nacional(anio);
-            PlantillaCniedtFese.Llenar(documento, nacional.Datos, nacional.Cargas, nacional.Entidades, periodo);
+            var nacional = await repo.Nacional(anio, mes);
+            PlantillaCniedtFese.Llenar(documento, nacional.Totales, nacional.Entidades, periodo);
         }
         catch (Exception ex) when (ex is DocumentFormat.OpenXml.Packaging.OpenXmlPackageException
             or IOException or System.Xml.XmlException)
@@ -547,6 +555,10 @@ public sealed class FeseController(AccesoFese acceso, RepositorioFese repo, Perm
         if (request.IdEntidad.HasValue && !await db.ExecuteScalarAsync<bool>("SELECT HABILITADO FROM dbo.CAT_ENTIDAD WHERE ID_ENTIDAD=@IdEntidad", request, tx)) throw new ArgumentException("Entidad inválida.");
         var id = await db.ExecuteScalarAsync<int>("INSERT dbo.ING_USUARIO(USUARIO,NOMBRE,PASSWORD_HASH,ROL,ES_NACIONAL,ID_ENTIDAD) OUTPUT inserted.ID_USUARIO VALUES(@Usuario,@Nombre,@hash,@Rol,@EsNacional,@IdEntidad)", new { Usuario = request.Usuario.Trim(), Nombre = request.Nombre.Trim(), hash = BCrypt.Net.BCrypt.HashPassword(request.Password, reglas.Value.BCryptWorkFactor), request.Rol, request.EsNacional, request.IdEntidad }, tx);
         await db.ExecuteAsync("INSERT dbo.ING_USUARIO_MODULO(ID_USUARIO,CLAVE) VALUES(@id,'FESE')", new { id }, tx);
+        await using var fese = factory.Modulo("FESE");
+        if (!string.Equals(db.DataSource, fese.DataSource, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Autenticación y FESE deben estar en el mismo servidor.");
+        await db.ExecuteAsync($"INSERT [{fese.Database}].dbo.FESE_CREDENCIAL(ID_USUARIO,REQUIERE_CAMBIO) VALUES(@id,1)", new { id }, tx);
         await tx.CommitAsync();
         return Ok(new { idUsuario = id });
     }

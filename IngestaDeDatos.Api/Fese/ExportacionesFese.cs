@@ -50,14 +50,15 @@ public static class ExportacionesFese
         return stream.ToArray();
     }
 
-    public static byte[] Diferencias(List<FilaFese> anteriores, List<FilaFese> nuevas)
+    public static byte[] Diferencias(List<FilaFese> anteriores, List<FilaFese> nuevas, IReadOnlyDictionary<string, string>? centros = null)
     {
         using var libro = new XLWorkbook();
         var hoja = libro.AddWorksheet("Diferencias");
         string[] titulos = ["Centro", "Código", "Cantidad anterior", "Cantidad nueva", "Cambio"];
         for (var i = 0; i < titulos.Length; i++) hoja.Cell(1, i + 1).Value = titulos[i];
-        var a = anteriores.ToDictionary(x => (LectorFese.Normalizar(x.Centro), x.Codigo));
-        var n = nuevas.ToDictionary(x => (LectorFese.Normalizar(x.Centro), x.Codigo));
+        centros ??= new Dictionary<string, string>();
+        var a = anteriores.ToDictionary(x => (LectorFese.ClaveCentro(x.Centro, centros), x.Codigo));
+        var n = nuevas.ToDictionary(x => (LectorFese.ClaveCentro(x.Centro, centros), x.Codigo));
         var fila = 2;
         foreach (var clave in a.Keys.Union(n.Keys).OrderBy(x => x.Item1).ThenBy(x => x.Codigo))
         {
@@ -77,22 +78,22 @@ public static class ExportacionesFese
         return stream.ToArray();
     }
 
-    public static byte[] Cniedt(List<DatoFese> datos, List<CargaFese> cargas, List<EntidadFese> entidades, int anio)
+    public static byte[] Cniedt(List<TotalCniedt> totales, List<EntidadFese> entidades, int anio)
     {
         using var libro = new XLWorkbook();
         var hoja = libro.AddWorksheet("Llamadas 911");
         hoja.Cell(1, 1).Value = $"Llamadas procedentes al servicio 9-1-1 · {anio}";
         hoja.Cell(2, 1).Value = "Entidad";
         for (var mes = 1; mes <= 12; mes++) hoja.Cell(2, mes + 1).Value = Mes(mes);
-        var vigentes = cargas.Where(x => x.Estado == "ACEPTADA").Select(x => (x.IdEntidad, x.Periodo.Month)).ToHashSet();
+        var vigentes = totales.ToDictionary(x => (x.IdEntidad, x.Mes), x => x.Total);
         for (var i = 0; i < entidades.Count; i++)
         {
             var entidad = entidades[i];
             hoja.Cell(i + 3, 1).Value = entidad.Nombre;
             for (var mes = 1; mes <= 12; mes++)
             {
-                if (!vigentes.Contains((entidad.IdEntidad, mes))) continue;
-                hoja.Cell(i + 3, mes + 1).Value = datos.Where(x => x.IdEntidad == entidad.IdEntidad && x.Periodo.Month == mes && x.Procedente).Sum(x => x.Total);
+                if (vigentes.TryGetValue((entidad.IdEntidad, mes), out var total))
+                    hoja.Cell(i + 3, mes + 1).Value = total;
             }
         }
         var filaNacional = entidades.Count + 3;
@@ -103,13 +104,13 @@ public static class ExportacionesFese
         cobertura.Cell(1, 3).Value = "Estado";
         for (var mes = 1; mes <= 12; mes++)
         {
-            var recibidas = entidades.Count(e => vigentes.Contains((e.IdEntidad, mes)));
+            var recibidas = entidades.Count(e => vigentes.ContainsKey((e.IdEntidad, mes)));
             cobertura.Cell(mes + 1, 1).Value = Mes(mes);
             cobertura.Cell(mes + 1, 2).Value = recibidas;
             cobertura.Cell(mes + 1, 3).Value = recibidas == 32 ? "Completo" : "Incompleto";
             // Un nacional parcial no se presenta como un nacional completo.
             if (recibidas == 32)
-                hoja.Cell(filaNacional, mes + 1).Value = datos.Where(x => x.Periodo.Month == mes && x.Procedente).Sum(x => x.Total);
+                hoja.Cell(filaNacional, mes + 1).Value = totales.Where(x => x.Mes == mes).Sum(x => x.Total);
         }
         hoja.Cell(filaNacional + 2, 1).Value = "Celdas vacías: sin entrega aceptada. Nacional disponible con las 32 entidades. Consulte Cobertura.";
         Estilo(hoja, 13, 2);

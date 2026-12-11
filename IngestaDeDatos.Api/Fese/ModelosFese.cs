@@ -11,6 +11,8 @@ public sealed class IncidenteFese
 public sealed record FilaFese(string Centro, int Codigo, long Total);
 public sealed record LecturaFese(List<FilaFese> Filas, List<string> Errores, List<string> Advertencias);
 public sealed record EntidadFese(int IdEntidad, string Nombre);
+public sealed record TotalCniedt(int IdEntidad, int Mes, long Total);
+public sealed record NombreCentroFese(string Clave, string CentroCanonico);
 public sealed class CargaFese
 {
     public Guid IdCarga { get; set; }
