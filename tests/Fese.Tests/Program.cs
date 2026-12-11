@@ -130,19 +130,20 @@ Assert(PasswordFese.ValidarNueva("password01", hashInicialFese, reglasPassword) 
 Assert(PasswordFese.ValidarNueva("NuevaClave2026!", hashInicialFese, reglasPassword) is null, "Acepta una nueva contrasena distinta que cumple las reglas");
 Assert(PasswordFese.ValidarNueva("corta", hashInicialFese, reglasPassword) is not null, "El cambio respeta las reglas de longitud");
 // Una equivalencia expresa de centro no puede duplicar incidentes al validar.
-var nombreVigente = "San Francisco del Rincon - Purísima del Rincón";
+var nombreVigente = "San Francisco del Rincon";
+var aliasLargo = "San Francisco del Rincon - Purísima del Rincón";
 var equivalencias = new Dictionary<string, string>
 {
-    [LectorFese.Normalizar("San Francisco del Rincon")] = nombreVigente,
+    [LectorFese.Normalizar(aliasLargo)] = nombreVigente,
     [LectorFese.Normalizar(nombreVigente)] = nombreVigente
 };
 using (var alias = new XLWorkbook())
 {
     var h = alias.AddWorksheet("Centro");
     h.Cell(1, 1).Value = "Centro"; h.Cell(1, 2).Value = "Código"; h.Cell(1, 3).Value = "Cantidad";
-    h.Cell(2, 1).Value = "San Francisco del Rincón"; h.Cell(2, 2).Value = 10101; h.Cell(2, 3).Value = 12;
+    h.Cell(2, 1).Value = "San Francisco del Rincón - Purisima del Rincon"; h.Cell(2, 2).Value = 10101; h.Cell(2, 3).Value = 12;
     var cargaAlias = lector.Leer(Guardar(alias), catalogo, centros: equivalencias);
-    Assert(cargaAlias.Errores.Count == 0 && cargaAlias.Filas.Single().Centro == nombreVigente, "Resuelve el alias anterior al nombre canónico");
+    Assert(cargaAlias.Errores.Count == 0 && cargaAlias.Filas.Single().Centro == nombreVigente, "Resuelve el nombre largo al nombre corto canónico");
     h.Cell(3, 1).Value = nombreVigente; h.Cell(3, 2).Value = 10101; h.Cell(3, 3).Value = 99;
     Assert(lector.Leer(Guardar(alias), catalogo, centros: equivalencias).Errores.Count > 0, "Rechaza dos aliases con el mismo código");
     h.Cell(2, 1).Value = "C4-Obregón"; h.Cell(3, 1).Value = "c4  obregon";
@@ -193,7 +194,7 @@ Console.WriteLine("Pruebas correctas");
 static async IAsyncEnumerable<FilaAnualFese> FilasInformePrueba()
 {
     await Task.CompletedTask;
-    yield return new(2026, "10101", "Procedentes", "OCCIDENTE", "GUANAJUATO", "San Francisco del Rincon - Purísima del Rincón", "MÉDICO", "Ejemplo",
+    yield return new(2026, "10101", "Procedentes", "OCCIDENTE", "GUANAJUATO", "San Francisco del Rincon", "MÉDICO", "Ejemplo",
         0, 0, 0, 0, 0, 0, 0, 0, 0, 11636, 11862, 0);
 }
 
